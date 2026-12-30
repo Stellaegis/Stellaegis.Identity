@@ -12,8 +12,9 @@ An administrator signs a person out everywhere, without blocking them.
 ### Added
 
 - **`POST identity/users/{id}/sign-out`**, under `users.recover`, and `AccountAdministrationService.SignOutEverywhereAsync`:
-  the security stamp of the account is renewed, for the reason `sign_out`, and every session closes. A host already
-  subscribed to `UserSecurityStampRenewedEvent` has nothing to add.
+  the security stamp of the account is renewed, for the reason `sign_out`. An issuer refuses the next token at once, and
+  every session closes within `Session:ValidationInterval`. A host already subscribed to `UserSecurityStampRenewedEvent`
+  has nothing to add.
 
 ## [9.3.0] — 2026-12-30
 

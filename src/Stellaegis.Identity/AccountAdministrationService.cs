@@ -249,7 +249,8 @@ public sealed class AccountAdministrationService(
     }
 
     /// <summary>
-    /// Signs the person out everywhere: every session closes at its next request, and an issuer refuses their next refresh. A
+    /// Signs the person out everywhere: an issuer refuses their next code and refresh at once, and every session closes at
+    /// its first request once <see cref="SessionPolicyOptions.ValidationInterval"/> elapsed since its last reading. A
     /// host that holds an issuer revokes their tokens on <see cref="UserSecurityStampRenewedEvent"/>, so that the access tokens
     /// are refused at once. The person signs in again as they did.
     /// </summary>
