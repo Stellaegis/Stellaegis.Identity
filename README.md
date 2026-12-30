@@ -337,7 +337,7 @@ by what it does to the person it reaches, and the host declares who may call it.
 | `POST identity/users` | `users.create` | no: the person does not exist yet |
 | `POST identity/users/{id}/activation` | `users.create` | yes |
 | `POST identity/users/{id}/block`, `/unblock` | `users.block` | yes |
-| `POST identity/users/{id}/reset-failed-logins`, `/reset-mfa`, `/password-reset`, `/email` | `users.recover` | yes |
+| `POST identity/users/{id}/reset-failed-logins`, `/reset-mfa`, `/password-reset`, `/email`, `/sign-out` | `users.recover` | yes |
 | `DELETE identity/users/{id}` | `users.delete` | yes |
 | `GET identity/security/blocked-users` | `security.read` | no |
 

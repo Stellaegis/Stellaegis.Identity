@@ -86,7 +86,7 @@ public sealed record UserPasswordChangedEvent : IEvent
 
 /// <summary>
 /// Published whenever the security stamp of an account is renewed: a password changed, reset or removed, an e-mail
-/// changed, a second factor enrolled, enabled, disabled or reset, the account blocked. Whatever was obtained before no
+/// changed, a second factor enrolled, enabled, disabled or reset, the account blocked, or signed out everywhere. Whatever was obtained before no
 /// longer holds — the other sessions close at their next reading, and a token issuer refuses the next refresh by
 /// itself, the admission of the accounts reading the stamp. A host that holds an issuer revokes every token of the
 /// subject on it, so that the access tokens already issued are refused at once rather than at their expiration.
@@ -112,6 +112,9 @@ public sealed record UserSecurityStampRenewedEvent : IEvent
     /// <summary>The <see cref="Reason"/> of an account disabled by an administrator.</summary>
     public const string BlockedReason = "blocked";
 
+    /// <summary>The <see cref="Reason"/> of an account signed out everywhere by an administrator.</summary>
+    public const string SignOutReason = "sign_out";
+
     /// <inheritdoc/>
     public required DateTimeOffset OccurredAt { get; init; }
 
@@ -120,7 +123,7 @@ public sealed record UserSecurityStampRenewedEvent : IEvent
 
     /// <summary>
     /// What renewed the stamp, for the journal: <see cref="PasswordReason"/>, <see cref="EmailReason"/>,
-    /// <see cref="MfaReason"/> or <see cref="BlockedReason"/>. A subscriber acts the same on every one.
+    /// <see cref="MfaReason"/>, <see cref="BlockedReason"/> or <see cref="SignOutReason"/>. A subscriber acts the same on every one.
     /// </summary>
     public required string Reason { get; init; }
 }

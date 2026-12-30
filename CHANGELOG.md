@@ -5,6 +5,16 @@ All notable changes to this project are documented in this file.
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and this project
 adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [Unreleased] — 9.4.0
+
+An administrator signs a person out everywhere, without blocking them.
+
+### Added
+
+- **`POST identity/users/{id}/sign-out`**, under `users.recover`, and `AccountAdministrationService.SignOutEverywhereAsync`:
+  the security stamp of the account is renewed, for the reason `sign_out`, and every session closes. A host already
+  subscribed to `UserSecurityStampRenewedEvent` has nothing to add.
+
 ## [9.3.0] — 2026-12-30
 
 The accounts searched, and read a page at a time however many there are: what an administration screen lists.

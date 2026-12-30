@@ -34,7 +34,7 @@ namespace Stellaegis.Identity.AspNetCore;
 ///   <item><c>POST identity/users</c> — create an account without a password, <c>users.create</c>; 201 with its id, and its activation link when handed over</item>
 ///   <item><c>POST identity/users/{id}/activation</c> — a new activation link for an account that waits for it, <c>users.create</c>, on that account</item>
 ///   <item><c>POST identity/users/{id}/block</c>, <c>/unblock</c> — <c>users.block</c>, on that account</item>
-///   <item><c>POST identity/users/{id}/reset-failed-logins</c>, <c>/reset-mfa</c> — <c>users.recover</c>, on that account</item>
+///   <item><c>POST identity/users/{id}/reset-failed-logins</c>, <c>/reset-mfa</c>, <c>/sign-out</c> — <c>users.recover</c>, on that account</item>
 ///   <item><c>POST identity/users/{id}/password-reset</c> — a reset link for an active account, <c>users.recover</c>, on that account: the administrator never sets a password; handed over, it waits for a second person — 202 with the approval to have granted, then the same call with it</item>
 ///   <item><c>POST identity/users/{id}/email</c> — change the e-mail of an account whose mailbox is lost, not proven, <c>users.recover</c>, on that account</item>
 ///   <item><c>DELETE identity/users/{id}</c> — delete an account, <c>users.delete</c>, on that account</item>
@@ -241,6 +241,13 @@ public static class IdentityAdminEndpoints
 
         users.MapPost("/{id:guid}/reset-mfa", async (Guid id, HttpContext http, AccountAdministrationService accounts, CancellationToken ct) =>
                 (await accounts.ResetMfaAsync(id, Callers.ActorOf(http), ct)).ToHttpResult())
+            .WithMetadata(IdentityOperations.UsersRecover)
+            .ActsOnAccount()
+            .Produces(StatusCodes.Status204NoContent)
+            .ProducesProblem(StatusCodes.Status404NotFound);
+
+        users.MapPost("/{id:guid}/sign-out", async (Guid id, HttpContext http, AccountAdministrationService accounts, CancellationToken ct) =>
+                (await accounts.SignOutEverywhereAsync(id, Callers.ActorOf(http), ct)).ToHttpResult())
             .WithMetadata(IdentityOperations.UsersRecover)
             .ActsOnAccount()
             .Produces(StatusCodes.Status204NoContent)

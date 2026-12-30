@@ -86,6 +86,7 @@ public sealed class AdminEndpointsTests
 
         Assert.Equal(HttpStatusCode.NoContent, (await client.PostAsync($"/api/admin/identity/users/{id:N}/reset-failed-logins", null, Ct)).StatusCode);
         Assert.Equal(HttpStatusCode.NoContent, (await client.PostAsync($"/api/admin/identity/users/{id:N}/reset-mfa", null, Ct)).StatusCode);
+        Assert.Equal(HttpStatusCode.NoContent, (await client.PostAsync($"/api/admin/identity/users/{id:N}/sign-out", null, Ct)).StatusCode);
 
         // A reset before the activation is refused; a new activation link is sent instead.
         var early = await client.PostAsJsonAsync($"/api/admin/identity/users/{id:N}/password-reset", new IssueLinkRequest(), Ct);
@@ -282,7 +283,7 @@ public sealed class AdminEndpointsTests
         var jane = await app.CreateAccountAsync("jane@acme.test");
         var herself = app.ClientAs(jane.ToString("N"), Everything);
 
-        foreach (var gesture in new[] { "block", "reset-mfa", "reset-failed-logins", "password-reset" })
+        foreach (var gesture in new[] { "block", "sign-out", "reset-mfa", "reset-failed-logins", "password-reset" })
         {
             var refused = await herself.PostAsync($"/api/admin/identity/users/{jane:N}/{gesture}", null, Ct);
             Assert.Equal(HttpStatusCode.Forbidden, refused.StatusCode);
@@ -303,7 +304,7 @@ public sealed class AdminEndpointsTests
         app.Services.GetRequiredService<ProtectedAccounts>().Subjects.Add(fred.ToString("N"));
         var manager = app.ClientAs("manager", Everything);
 
-        foreach (var gesture in new[] { "block", "unblock", "reset-mfa", "reset-failed-logins", "password-reset", "activation" })
+        foreach (var gesture in new[] { "block", "unblock", "sign-out", "reset-mfa", "reset-failed-logins", "password-reset", "activation" })
         {
             var refused = await manager.PostAsync($"/api/admin/identity/users/{fred:N}/{gesture}", null, Ct);
             Assert.Equal(HttpStatusCode.NotFound, refused.StatusCode);   // refused as an absence

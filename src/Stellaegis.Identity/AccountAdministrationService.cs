@@ -248,6 +248,21 @@ public sealed class AccountAdministrationService(
         return Result.Success();
     }
 
+    /// <summary>
+    /// Signs the person out everywhere: every session closes at its next request, and an issuer refuses their next refresh. A
+    /// host that holds an issuer revokes their tokens on <see cref="UserSecurityStampRenewedEvent"/>, so that the access tokens
+    /// are refused at once. The person signs in again as they did.
+    /// </summary>
+    public async Task<Result> SignOutEverywhereAsync(Guid userUniqueId, Actor actor, CancellationToken cancellationToken = default)
+    {
+        Guard.NotNull(actor);
+        if (await users.GetByUniqueIdAsync(userUniqueId, cancellationToken) is null)
+            return Result.Failure(IdentityErrors.AccountNotFound);
+        await SecurityStamps.RenewAsync(users, events, clock, userUniqueId, UserSecurityStampRenewedEvent.SignOutReason, cancellationToken);
+        logger.LogInformation("Account {UserUniqueId} signed out everywhere by {Actor}", userUniqueId, actor);
+        return Result.Success();
+    }
+
     /// <summary>Removes the second factor and the recovery codes, for a person who lost both.</summary>
     public async Task<Result> ResetMfaAsync(Guid userUniqueId, Actor actor, CancellationToken cancellationToken = default)
     {

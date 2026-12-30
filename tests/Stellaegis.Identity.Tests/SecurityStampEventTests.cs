@@ -80,6 +80,11 @@ public sealed class SecurityStampEventTests
         await AssertRenewedAsync(host, id, before, UserSecurityStampRenewedEvent.MfaReason);
 
         before = (await StampOfAsync(host, id))!;
+        Assert.True((await administration.SignOutEverywhereAsync(id, Admin)).IsSuccess);
+        await AssertRenewedAsync(host, id, before, UserSecurityStampRenewedEvent.SignOutReason);
+        Assert.Equal(IdentityErrors.AccountNotFoundCode, (await administration.SignOutEverywhereAsync(Guid.NewGuid(), Admin)).Error!.Code);
+
+        before = (await StampOfAsync(host, id))!;
         Assert.True((await administration.BlockAsync(id, Admin)).IsSuccess);
         Assert.IsType<UserBlockedEvent>(host.Events.Events[1]);
         await AssertRenewedAsync(host, id, before, UserSecurityStampRenewedEvent.BlockedReason);
