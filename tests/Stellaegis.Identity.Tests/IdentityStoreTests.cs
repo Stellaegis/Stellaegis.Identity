@@ -64,6 +64,7 @@ public abstract class IdentityStoreTests(IIdentityDatabaseFixture database) : ID
     }
 
     private IAuthUserStore Users => (IAuthUserStore)Store();
+    private IAccountSearchStore Search => (IAccountSearchStore)Store();
     private ILoginEventStore Logins => (ILoginEventStore)Store();
     private IAccountTokenStore Tokens => (IAccountTokenStore)Store();
     private IEmailVerificationStore Verifications => (IEmailVerificationStore)Store();
@@ -139,6 +140,82 @@ public abstract class IdentityStoreTests(IIdentityDatabaseFixture database) : ID
         Assert.Contains(user.UserUniqueId, (await Users.ListByUniqueIdsAsync(many, Ct)).Select(u => u.UserUniqueId));
         Assert.True(await Users.CountAsync(cancellationToken: Ct) >= 1);
         Assert.Contains((await Users.ListAsync(0, 1000, cancellationToken: Ct)).Select(u => u.UserUniqueId), id => id == user.UserUniqueId);
+    }
+
+    [Fact]
+    public async Task An_account_is_found_by_the_beginning_of_its_words_until_they_change_or_it_is_deleted()
+    {
+        // A word of this test alone: the tests share one table.
+        var family = $"q{Guid.NewGuid():N}";
+        var user = NewUser($"helene.{family}@acme.test");
+        user.DisplayName = $"Hélène {family}-Œuvré 100%_[x] 😀 Straße strasse";
+        await Users.CreateAsync(user, Ct);
+        var other = NewUser();
+        other.DisplayName = $"Paul {family}";
+        await Users.CreateAsync(other, Ct);
+
+        async Task<IReadOnlyList<Guid>> FindAsync(string text)
+            => (await Search.SearchAsync(AccountSearchTerms.Parse(text), null, 100, Ct)).Select(match => match.Account.UserUniqueId).ToList();
+
+        Assert.Equal(new[] { user.UserUniqueId, other.UserUniqueId }.Order(), (await FindAsync(family)).Order());
+        Assert.Equal([user.UserUniqueId], await FindAsync($"{family[..20]} HÉL"));
+        Assert.Equal([user.UserUniqueId], await FindAsync($"helene.{family}@ac"));
+        Assert.Equal([user.UserUniqueId], await FindAsync($"{family} œuvre"));
+        Assert.Equal([other.UserUniqueId], await FindAsync($"pau {family}"));
+        Assert.Empty(await FindAsync($"{family} marie"));
+        // What a "like" would read as a pattern is what the person typed.
+        Assert.Equal([user.UserUniqueId], await FindAsync($"{family} 100%_[x"));
+        Assert.Empty(await FindAsync($"{family} 1%0"));
+        Assert.Empty(await FindAsync($"{family} 1_0"));
+
+        // A login writes the account and leaves its words; a new name replaces them.
+        user.LastLogin = _clock.Now;
+        Assert.True(await Users.UpdateAsync(user, Ct));
+        Assert.Equal([user.UserUniqueId], await FindAsync($"{family} hel"));
+        var renamed = $"r{Guid.NewGuid():N}";
+        user.DisplayName = $"Hélène {renamed}";
+        Assert.True(await Users.UpdateAsync(user, Ct));
+        Assert.Equal([user.UserUniqueId], await FindAsync(renamed));
+        Assert.Empty(await FindAsync($"{family} oeuvre"));
+
+        Assert.True(await Users.SoftDeleteAsync(user.UserUniqueId, Actor.Parse("admin"), Ct));
+        Assert.Empty(await FindAsync(renamed));
+        Assert.Equal([other.UserUniqueId], await FindAsync(family));
+        Assert.False(await Users.UpdateAsync(user, Ct));
+        await using var connection = await database.OpenAsync(asApplication: true, Ct);
+        await using var words = connection.CreateCommand();
+        words.CommandText = $"select count(*) from ident.user_search_terms where user_unique_id = '{user.UserUniqueId}'";
+        Assert.Equal(0, Convert.ToInt32(await words.ExecuteScalarAsync(Ct)));
+    }
+
+    [Fact]
+    public async Task The_accounts_are_read_after_the_last_of_the_previous_page_each_once()
+    {
+        var family = $"p{Guid.NewGuid():N}";
+        var expected = new List<Guid>();
+        for (var i = 0; i < 12; i++)
+        {
+            // Two words of the same beginning: the account comes under the first, once.
+            var user = NewUser($"{family}.{(char)('a' + i)}-{i}@acme.test");
+            user.DisplayName = $"{family}{(char)('z' - i)} {family}";
+            await Users.CreateAsync(user, Ct);
+            expected.Add(user.UserUniqueId);
+        }
+
+        var found = new List<AccountMatch>();
+        for (IReadOnlyList<AccountMatch> page; (page = await Search.SearchAsync([family], found.Count == 0 ? null : new AccountMatchCursor(found[^1].Term, found[^1].Account.UserUniqueId), 5, Ct)).Count > 0;)
+            found.AddRange(page);
+        Assert.Equal(expected.Order(), found.Select(match => match.Account.UserUniqueId).Order());
+        Assert.All(found, match => Assert.Equal(family, match.Term));
+
+        var listed = new List<AuthUser>();
+        for (IReadOnlyList<AuthUser> page; (page = await Search.ListByEmailAsync(listed.Count == 0 ? null : listed[^1].Email, 7, Ct)).Count > 0;)
+            listed.AddRange(page);
+        Assert.Equal(await Users.CountAsync(cancellationToken: Ct), listed.Count);
+        Assert.Equal(listed.Count, listed.Select(user => user.UserUniqueId).Distinct().Count());
+        Assert.Equal(expected, listed.Where(user => user.Email.StartsWith(family, StringComparison.Ordinal)).Select(user => user.UserUniqueId));
+        // The same order as the paging by a count of rows, which a client may have begun with.
+        Assert.Equal((await Users.ListAsync(0, listed.Count, cancellationToken: Ct)).Select(user => user.UserUniqueId), listed.Select(user => user.UserUniqueId));
     }
 
     [Fact]

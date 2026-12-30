@@ -10,11 +10,11 @@ namespace Stellaegis.Identity.SqlServer;
 /// The seven stores of the accounts on SQL Server, in the schema <c>ident</c>: one object, one connection string, the
 /// repositories of <see cref="IdentityDatabase"/> handed out by a unit of work of <c>Stellaegis.Primitives.Data</c>.
 /// Each operation opens its own unit of work and closes it: no connection outlives a call, and none is shared
-/// between two. The two operations that write several rows at once — the replacement of the recovery codes, the
-/// deletion of an account with its avatar — run in a transaction. The pool of the connections is <c>Microsoft.Data.SqlClient</c>'s, by connection string.
+/// between two. The operations that write several rows at once — an account with the words it is found by, the
+/// replacement of the recovery codes, the deletion of an account with its avatar — run in a transaction. The pool of the connections is <c>Microsoft.Data.SqlClient</c>'s, by connection string.
 /// </summary>
 internal sealed class SqlServerIdentityStore
-    : IAuthUserStore, ILoginEventStore, IAccountTokenStore, IEmailVerificationStore, IMfaStore, IAvatarStore, IRecoveryCodeStore, ILoginCodeStore
+    : IAuthUserStore, IAccountSearchStore, ILoginEventStore, IAccountTokenStore, IEmailVerificationStore, IMfaStore, IAvatarStore, IRecoveryCodeStore, ILoginCodeStore
 {
     private readonly Func<CancellationToken, Task<DbConnection>> _open;
     private readonly AdoUnitOfWorkFactory<IdentityDatabase> _units;
@@ -116,15 +116,26 @@ internal sealed class SqlServerIdentityStore
     {
         Guard.NotNull(user);
         Guard.NotEmpty(user.UserUniqueId);
-        await using var uow = await _units.OpenAsync(cancellationToken).ConfigureAwait(false);
+        await using var uow = await _units.OpenAndBeginAsync(cancellationToken).ConfigureAwait(false);
         await uow.Repo<UserRepository>().InsertAsync(user, cancellationToken).ConfigureAwait(false);
+        await uow.Repo<UserRepository>().InsertTermsAsync(user.UserUniqueId, AccountSearchTerms.Of(user.Email, user.DisplayName), cancellationToken).ConfigureAwait(false);
+        await uow.CommitAsync(cancellationToken).ConfigureAwait(false);
     }
 
     async Task<bool> IAuthUserStore.UpdateAsync(AuthUser user, CancellationToken cancellationToken)
     {
         Guard.NotNull(user);
-        await using var uow = await _units.OpenAsync(cancellationToken).ConfigureAwait(false);
-        return await uow.Repo<UserRepository>().UpdateAsync(user, cancellationToken).ConfigureAwait(false);
+        await using var uow = await _units.OpenAndBeginAsync(cancellationToken).ConfigureAwait(false);
+        if (await uow.Repo<UserRepository>().UpdateAsync(user, cancellationToken).ConfigureAwait(false) is not { } renamed)
+            return false;
+        // Every login writes the account: its words are replaced only when what they come from changed.
+        if (renamed)
+        {
+            await uow.Repo<UserRepository>().DeleteTermsAsync(user.UserUniqueId, cancellationToken).ConfigureAwait(false);
+            await uow.Repo<UserRepository>().InsertTermsAsync(user.UserUniqueId, AccountSearchTerms.Of(user.Email, user.DisplayName), cancellationToken).ConfigureAwait(false);
+        }
+        await uow.CommitAsync(cancellationToken).ConfigureAwait(false);
+        return true;
     }
 
     async Task<bool> IAuthUserStore.RenewSecurityStampAsync(Guid userUniqueId, string securityStamp, CancellationToken cancellationToken)
@@ -147,8 +158,22 @@ internal sealed class SqlServerIdentityStore
         if (!await uow.Repo<UserRepository>().SoftDeleteAsync(userUniqueId, deletedBy, _clock.GetUtcNow(), cancellationToken).ConfigureAwait(false))
             return false;
         await uow.Repo<AvatarRepository>().DeleteAsync(userUniqueId, cancellationToken).ConfigureAwait(false);
+        await uow.Repo<UserRepository>().DeleteTermsAsync(userUniqueId, cancellationToken).ConfigureAwait(false);
         await uow.CommitAsync(cancellationToken).ConfigureAwait(false);
         return true;
+    }
+
+    async Task<IReadOnlyList<AuthUser>> IAccountSearchStore.ListByEmailAsync(string? afterEmail, int limit, CancellationToken cancellationToken)
+    {
+        await using var uow = await _units.OpenAsync(cancellationToken).ConfigureAwait(false);
+        return await uow.Repo<UserRepository>().ListByEmailAsync(afterEmail, limit, cancellationToken).ConfigureAwait(false);
+    }
+
+    async Task<IReadOnlyList<AccountMatch>> IAccountSearchStore.SearchAsync(IReadOnlyList<string> prefixes, AccountMatchCursor? after, int limit, CancellationToken cancellationToken)
+    {
+        Guard.Satisfies(Guard.NotNull(prefixes), words => words.Count > 0, "A search has one word at least.");
+        await using var uow = await _units.OpenAsync(cancellationToken).ConfigureAwait(false);
+        return await uow.Repo<UserRepository>().SearchAsync(prefixes, after, limit, cancellationToken).ConfigureAwait(false);
     }
 
     // ── Login events ─────────────────────────────────────────────────────────

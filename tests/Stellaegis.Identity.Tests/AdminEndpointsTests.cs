@@ -191,6 +191,38 @@ public sealed class AdminEndpointsTests
     }
 
     [Fact]
+    public async Task The_accounts_are_searched_and_paged_by_token_and_still_by_a_count_of_rows()
+    {
+        await using var app = await StartAsync(MapPerOperation);
+        var client = app.ClientAs("admin", Everything);
+        foreach (var name in new[] { "Marie Dupont", "Hélène Martin", "Paul Dupond" })
+            await client.PostAsJsonAsync("/api/admin/identity/users", new CreateAccountRequest($"{name.Split(' ')[0].Length}{name[^1]}@acme.test", name), Ct);
+
+        var first = (await client.GetFromJsonAsync<AccountPage>("/api/admin/identity/users?search=dup&take=1", Ct))!;
+        Assert.Equal("Paul Dupond", Assert.Single(first.Items).DisplayName);
+        Assert.Equal(3, first.TotalCount);
+        var second = (await client.GetFromJsonAsync<AccountPage>($"/api/admin/identity/users?search=dup&take=1&continuationToken={first.ContinuationToken}", Ct))!;
+        Assert.Equal("Marie Dupont", Assert.Single(second.Items).DisplayName);
+        Assert.Null(second.ContinuationToken);
+        Assert.Equal("Hélène Martin", Assert.Single((await client.GetFromJsonAsync<AccountPage>("/api/admin/identity/users?search=helene%20mar", Ct))!.Items).DisplayName);
+
+        var bySkip = (await client.GetFromJsonAsync<AccountPage>("/api/admin/identity/users?skip=1&take=1", Ct))!;
+        Assert.Single(bySkip.Items);
+        Assert.Null(bySkip.ContinuationToken);
+
+        foreach (var (query, code) in new[]
+                 {
+                     ("take=0", IdentityErrors.InvalidPageCode), ("skip=-1", IdentityErrors.InvalidPageCode), ("skip=0&search=dup", IdentityErrors.InvalidPageCode),
+                     ("continuationToken=xyz", IdentityErrors.InvalidContinuationTokenCode), ($"search={new string('a', 201)}", IdentityErrors.InvalidSearchCode),
+                 })
+        {
+            var refused = await client.GetAsync($"/api/admin/identity/users?{query}", Ct);
+            Assert.Equal(HttpStatusCode.BadRequest, refused.StatusCode);
+            Assert.Equal(code, await refused.CodeOfAsync(Ct));
+        }
+    }
+
+    [Fact]
     public async Task Each_gesture_has_its_operation()
     {
         await using var app = await StartAsync(MapPerOperation);

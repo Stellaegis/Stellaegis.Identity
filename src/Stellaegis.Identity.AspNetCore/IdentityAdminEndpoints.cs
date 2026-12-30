@@ -28,7 +28,7 @@ namespace Stellaegis.Identity.AspNetCore;
 /// <c>Stellaegis.Primitives.AspNetCore</c> refuses a route left without authorization.
 /// </para>
 /// <list type="bullet">
-///   <item><c>GET identity/users?skip=&amp;take=</c> — a page of the accounts, <c>users.read</c></item>
+///   <item><c>GET identity/users?search=&amp;continuationToken=&amp;take=</c> — a page of the accounts, or of those found, <c>users.read</c>; <c>skip</c> instead of the token reads them at a count of rows</item>
 ///   <item><c>POST identity/users/lookup</c> — the accounts with those ids, <c>users.read</c></item>
 ///   <item><c>GET identity/users/{id}</c> — one account, <c>users.read</c>; 404 with the code <c>Account.NotFound</c></item>
 ///   <item><c>POST identity/users</c> — create an account without a password, <c>users.create</c>; 201 with its id, and its activation link when handed over</item>
@@ -98,17 +98,26 @@ public static class IdentityAdminEndpoints
 
         var users = group.MapGroup("/users");
 
-        users.MapGet("/", async (IAuthUserStore store, IMfaStore mfa, CancellationToken ct, int skip = 0, int take = 50) =>
+        users.MapGet("/", async (AccountSearchService accounts, IAuthUserStore store, IMfaStore mfa, CancellationToken ct, string? search = null, string? continuationToken = null, int? skip = null, int take = 50) =>
             {
-                if (skip < 0 || take is < 1 or > 500)
-                    return Result.Failure(Error.Validation("Page.Invalid", "skip is zero or more, take is 1 to 500.")).ToHttpResult();
-                var page = await store.ListAsync(skip, take, cancellationToken: ct);
-                var count = await store.CountAsync(cancellationToken: ct);
-                return Results.Ok(new AccountPage(await SummariesAsync(page, mfa, ct), count));
+                // The paging of the versions before 9.3.0, whose cost grows with the rows it skips.
+                if (skip is { } skipped)
+                {
+                    if (skipped < 0 || take is < 1 or > AccountSearchService.MaxTake || !string.IsNullOrWhiteSpace(search) || !string.IsNullOrEmpty(continuationToken))
+                        return Result.Failure(IdentityErrors.InvalidPage).ToHttpResult();
+                    var rows = await store.ListAsync(skipped, take, cancellationToken: ct);
+                    return Results.Ok(new AccountPage(await SummariesAsync(rows, mfa, ct), await store.CountAsync(cancellationToken: ct)));
+                }
+
+                var page = await accounts.SearchAsync(search, continuationToken, take, ct);
+                return page.IsFailure
+                    ? page.ToHttpResult()
+                    : Results.Ok(new AccountPage(await SummariesAsync(page.Value.Accounts, mfa, ct), page.Value.TotalCount) { ContinuationToken = page.Value.ContinuationToken });
             })
             .WithMetadata(IdentityOperations.UsersRead)
             .LoadsNoResource()
-            .Produces<AccountPage>(StatusCodes.Status200OK);
+            .Produces<AccountPage>(StatusCodes.Status200OK)
+            .ProducesProblem(StatusCodes.Status400BadRequest);
 
         users.MapPost("/lookup", async (LookupAccountsRequest request, IAuthUserStore store, IMfaStore mfa, CancellationToken ct) =>
             {
@@ -301,8 +310,12 @@ public sealed record AccountSummary(
 
 /// <summary>A page of the accounts.</summary>
 /// <param name="Items">The accounts of the page.</param>
-/// <param name="TotalCount">How many accounts there are in all.</param>
-public sealed record AccountPage(IReadOnlyList<AccountSummary> Items, int TotalCount);
+/// <param name="TotalCount">How many accounts there are in all, whatever the search; counted for the first page and kept by the token.</param>
+public sealed record AccountPage(IReadOnlyList<AccountSummary> Items, int TotalCount)
+{
+    /// <summary>The opaque token that asks for the next page of the same search, or <see langword="null"/> when this one is the last, or was asked by <c>skip</c>.</summary>
+    public string? ContinuationToken { get; init; }
+}
 
 /// <summary>The accounts found by a lookup.</summary>
 /// <param name="Items">The accounts, those not found absent.</param>

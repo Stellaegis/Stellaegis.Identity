@@ -13,6 +13,9 @@ internal sealed class UserRepository(NpgsqlConnection connection, Func<NpgsqlTra
         "failed_login_last, blocked_until, created_at, created_by, modified_at, modified_by, last_login, is_deleted, deleted_at, deleted_by, " +
         "security_stamp";
 
+    // The same, of the accounts joined to their words, both tables having a user_unique_id.
+    private static readonly string UserColumns = "u." + Columns.Replace(", ", ", u.");
+
     public async Task<AuthUser?> FindAsync(Guid userUniqueId, CancellationToken cancellationToken)
     {
         await using var command = new NpgsqlCommand(
@@ -52,7 +55,7 @@ internal sealed class UserRepository(NpgsqlConnection connection, Func<NpgsqlTra
             $"""
             select {Columns} from ident.users
             where @includeDeleted or is_deleted = false
-            order by email
+            order by email collate "C"
             offset @skip limit @take
             """,
             connection, transaction());
@@ -64,6 +67,82 @@ internal sealed class UserRepository(NpgsqlConnection connection, Func<NpgsqlTra
         while (await reader.ReadAsync(cancellationToken).ConfigureAwait(false))
             users.Add(Read(reader));
         return users;
+    }
+
+    public async Task<IReadOnlyList<AuthUser>> ListByEmailAsync(string? afterEmail, int limit, CancellationToken cancellationToken)
+    {
+        await using var command = new NpgsqlCommand(
+            $"""
+            select {Columns} from ident.users
+            where is_deleted = false {(afterEmail is null ? "" : "and email collate \"C\" > @after")}
+            order by email collate "C"
+            limit @limit
+            """,
+            connection, transaction());
+        if (afterEmail is not null)
+            command.Parameters.Add("after", NpgsqlDbType.Text).Value = afterEmail;
+        command.Parameters.Add("limit", NpgsqlDbType.Integer).Value = limit;
+        await using var reader = await command.ExecuteReaderAsync(cancellationToken).ConfigureAwait(false);
+        var users = new List<AuthUser>();
+        while (await reader.ReadAsync(cancellationToken).ConfigureAwait(false))
+            users.Add(Read(reader));
+        return users;
+    }
+
+    // The index of the words is walked in its order from the first prefix, so a page costs what it returns, however
+    // many accounts match. An account whose several words begin with it is returned at the first of them only, on
+    // this page or on another. A further word is looked up for each account walked, one row at most: written as an
+    // "exists", the planner gathers every account of both words, and sorts them, to return one page. A word begins with a prefix when it is between the prefix and the prefix followed by
+    // the last character there is, which an index serves whatever the plan, where a "like" needs its pattern known.
+    public async Task<IReadOnlyList<AccountMatch>> SearchAsync(IReadOnlyList<string> prefixes, AccountMatchCursor? after, int limit, CancellationToken cancellationToken)
+    {
+        await using var command = new NpgsqlCommand(
+            $"""
+            select w.term, {UserColumns}
+            from ident.user_search_terms w
+            join ident.users u on u.user_unique_id = w.user_unique_id
+            {string.Concat(prefixes.Skip(1).Select((_, i) => $"cross join lateral (select 1 from ident.user_search_terms e where e.user_unique_id = w.user_unique_id and e.term >= @other{i} and e.term < @other{i} || chr(1114111) limit 1) e{i} "))}
+            where w.term >= @prefix and w.term < @prefix || chr(1114111)
+              and u.is_deleted = false
+              and not exists (
+                select 1 from ident.user_search_terms o
+                where o.user_unique_id = w.user_unique_id and o.term >= @prefix and o.term < w.term)
+              {(after is null ? "" : "and (w.term, w.user_unique_id) > (@afterTerm, @afterId)")}
+            order by w.term, w.user_unique_id
+            limit @limit
+            """,
+            connection, transaction());
+        command.Parameters.Add("prefix", NpgsqlDbType.Text).Value = prefixes[0];
+        for (var i = 1; i < prefixes.Count; i++)
+            command.Parameters.Add($"other{i - 1}", NpgsqlDbType.Text).Value = prefixes[i];
+        command.Parameters.Add("limit", NpgsqlDbType.Integer).Value = limit;
+        if (after is not null)
+        {
+            command.Parameters.Add("afterTerm", NpgsqlDbType.Text).Value = after.Term;
+            command.Parameters.Add("afterId", NpgsqlDbType.Uuid).Value = after.UserUniqueId;
+        }
+        await using var reader = await command.ExecuteReaderAsync(cancellationToken).ConfigureAwait(false);
+        var matches = new List<AccountMatch>();
+        while (await reader.ReadAsync(cancellationToken).ConfigureAwait(false))
+            matches.Add(new AccountMatch(reader.GetString("term"), Read(reader)));
+        return matches;
+    }
+
+    public async Task InsertTermsAsync(Guid userUniqueId, IReadOnlyCollection<string> terms, CancellationToken cancellationToken)
+    {
+        await using var command = new NpgsqlCommand(
+            "insert into ident.user_search_terms (term, user_unique_id) select term, @userUniqueId from unnest(@terms) as t (term)",
+            connection, transaction());
+        command.Parameters.Add("userUniqueId", NpgsqlDbType.Uuid).Value = userUniqueId;
+        command.Parameters.Add("terms", NpgsqlDbType.Array | NpgsqlDbType.Text).Value = terms.ToArray();
+        await command.ExecuteNonQueryAsync(cancellationToken).ConfigureAwait(false);
+    }
+
+    public async Task DeleteTermsAsync(Guid userUniqueId, CancellationToken cancellationToken)
+    {
+        await using var command = new NpgsqlCommand("delete from ident.user_search_terms where user_unique_id = @userUniqueId", connection, transaction());
+        command.Parameters.Add("userUniqueId", NpgsqlDbType.Uuid).Value = userUniqueId;
+        await command.ExecuteNonQueryAsync(cancellationToken).ConfigureAwait(false);
     }
 
     public async Task<IReadOnlyList<AuthUser>> ListBlockedAsync(CancellationToken cancellationToken)
@@ -137,11 +216,16 @@ internal sealed class UserRepository(NpgsqlConnection connection, Func<NpgsqlTra
         return await command.ExecuteNonQueryAsync(cancellationToken).ConfigureAwait(false) > 0;
     }
 
-    public async Task<bool> UpdateAsync(AuthUser user, CancellationToken cancellationToken)
+    /// <summary>Whether the e-mail or the display name changed, or <see langword="null"/> when there is no such account.</summary>
+    public async Task<bool?> UpdateAsync(AuthUser user, CancellationToken cancellationToken)
     {
         await using var command = new NpgsqlCommand(
             """
-            update ident.users
+            with previous as (
+              select user_unique_id, email, display_name from ident.users
+              where user_unique_id = @UserUniqueId and is_deleted = false
+              for update)
+            update ident.users u
             set email = @Email,
                 display_name = @DisplayName,
                 password_hash = @PasswordHash,
@@ -155,7 +239,9 @@ internal sealed class UserRepository(NpgsqlConnection connection, Func<NpgsqlTra
                 modified_at = @ModifiedAt,
                 modified_by = @ModifiedBy,
                 last_login = @LastLogin
-            where user_unique_id = @UserUniqueId and is_deleted = false
+            from previous
+            where u.user_unique_id = previous.user_unique_id
+            returning u.email <> previous.email or u.display_name <> previous.display_name
             """,
             connection, transaction());
         command.Parameters.Add("UserUniqueId", NpgsqlDbType.Uuid).Value = user.UserUniqueId;
@@ -172,7 +258,7 @@ internal sealed class UserRepository(NpgsqlConnection connection, Func<NpgsqlTra
         command.Parameters.Add("ModifiedAt", NpgsqlDbType.TimestampTz).Value = user.ModifiedAt;
         command.Parameters.Add("ModifiedBy", NpgsqlDbType.Text).Value = user.ModifiedBy.Value;
         command.Parameters.Add("LastLogin", NpgsqlDbType.TimestampTz).Value = (object?)user.LastLogin ?? DBNull.Value;
-        return await command.ExecuteNonQueryAsync(cancellationToken).ConfigureAwait(false) > 0;
+        return (bool?)await command.ExecuteScalarAsync(cancellationToken).ConfigureAwait(false);
     }
 
     // One statement, on the stored count: two attempts at once both add one. The case reads the count before the

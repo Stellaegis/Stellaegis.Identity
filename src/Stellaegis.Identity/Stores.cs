@@ -52,6 +52,28 @@ public interface IAuthUserStore
     Task<bool> SoftDeleteAsync(Guid userUniqueId, Primitives.Actor deletedBy, CancellationToken cancellationToken = default);
 }
 
+/// <summary>
+/// Reads the accounts a page at a time, deleted ones excluded, each page after the last account of the previous one.
+/// The store of the accounts implements it: it keeps the words of each account (<see cref="AccountSearchTerms.Of"/>)
+/// up to date in the transaction that creates, updates or deletes the account.
+/// </summary>
+public interface IAccountSearchStore
+{
+    /// <summary>At most <paramref name="limit"/> accounts by e-mail, after <paramref name="afterEmail"/> when given.</summary>
+    Task<IReadOnlyList<AuthUser>> ListByEmailAsync(string? afterEmail, int limit, CancellationToken cancellationToken = default);
+
+    /// <summary>
+    /// At most <paramref name="limit"/> accounts having, for each of <paramref name="prefixes"/>, a word that begins
+    /// with it. Each account comes once, under the first of its words that begins with the first prefix, ordered by
+    /// that word then by id, after <paramref name="after"/> when given.
+    /// </summary>
+    /// <param name="prefixes">The words of the search, as <see cref="AccountSearchTerms.Parse"/> gives them; one at least.</param>
+    /// <param name="after">The last account already returned, or <see langword="null"/> for the first page.</param>
+    /// <param name="limit">How many accounts at most.</param>
+    /// <param name="cancellationToken">Cancels the reading.</param>
+    Task<IReadOnlyList<AccountMatch>> SearchAsync(IReadOnlyList<string> prefixes, AccountMatchCursor? after, int limit, CancellationToken cancellationToken = default);
+}
+
 /// <summary>Where the login attempts are kept, append only.</summary>
 public interface ILoginEventStore
 {

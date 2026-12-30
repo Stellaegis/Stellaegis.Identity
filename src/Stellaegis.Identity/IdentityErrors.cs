@@ -28,6 +28,15 @@ public static class IdentityErrors
     /// </summary>
     public const string SessionStaleCode = "Session.Stale";
 
+    /// <summary>The code of <see cref="InvalidPage"/>: the size of the page asked for is out of its bounds.</summary>
+    public const string InvalidPageCode = "Page.Invalid";
+
+    /// <summary>The code of <see cref="InvalidSearch"/>: the text of a search is too long, or holds too many words.</summary>
+    public const string InvalidSearchCode = "Search.Invalid";
+
+    /// <summary>The code of <see cref="InvalidContinuationToken"/>: a token the search did not issue.</summary>
+    public const string InvalidContinuationTokenCode = "ContinuationToken.Invalid";
+
     /// <summary>The code of <see cref="InvalidCurrentPassword"/>: the password given to confirm the operation is wrong.</summary>
     public const string InvalidCurrentPasswordCode = "Password.InvalidCurrent";
 
@@ -323,4 +332,16 @@ public static class IdentityErrors
     /// <summary>The image is not a sound PNG of 256 by 256 pixels.</summary>
     public static Error InvalidAvatar { get; } =
         Error.Validation(InvalidAvatarCode, "The image must be a PNG of 256 by 256 pixels.");
+
+    /// <summary>The size of the page asked for is out of its bounds.</summary>
+    public static Error InvalidPage { get; } =
+        Error.Validation(InvalidPageCode, $"skip is zero or more, take is 1 to {AccountSearchService.MaxTake}.");
+
+    /// <summary>The text of a search is too long, holds too many words, or a control character.</summary>
+    public static Error InvalidSearch { get; } =
+        Error.Validation(InvalidSearchCode, $"A search takes {AccountSearchService.MaxTextLength} characters and {AccountSearchService.MaxWords} words at most.");
+
+    /// <summary>The continuation token is not one the search issued.</summary>
+    public static Error InvalidContinuationToken { get; } =
+        Error.Validation(InvalidContinuationTokenCode, "The continuation token is not valid.");
 }

@@ -54,6 +54,7 @@ public static class ServiceCollectionExtensions
         services.TryAddSingleton(TimeProvider.System);
         services.TryAddSingleton<SqlServerIdentityStore>();
         services.TryAddSingleton<IAuthUserStore>(provider => provider.GetRequiredService<SqlServerIdentityStore>());
+        services.TryAddSingleton<IAccountSearchStore>(provider => provider.GetRequiredService<SqlServerIdentityStore>());
         services.TryAddSingleton<ILoginEventStore>(provider => provider.GetRequiredService<SqlServerIdentityStore>());
         services.TryAddSingleton<IAccountTokenStore>(provider => provider.GetRequiredService<SqlServerIdentityStore>());
         services.TryAddSingleton<IEmailVerificationStore>(provider => provider.GetRequiredService<SqlServerIdentityStore>());

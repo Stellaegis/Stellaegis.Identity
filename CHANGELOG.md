@@ -5,6 +5,38 @@ All notable changes to this project are documented in this file.
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and this project
 adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [Unreleased] — 9.3.0
+
+The accounts searched, and read a page at a time however many there are: what an administration screen lists.
+
+### Added
+
+- **`AccountSearchService`**, and `GET identity/users?search=&continuationToken=&take=` on it. A search finds the
+  accounts by the beginning of any word of their display name or e-mail, whatever the case and the accents, so that a
+  last name is found; the next page starts after the last account of this one, by an opaque token. The README, § *The
+  administration routes*.
+- **`IAccountSearchStore`**, the port the stores of the package implement, in memory included, and
+  `AccountSearchTerms`, the words of an account and of a search.
+- **The script `0004`** on both engines: the table `ident.user_search_terms`, filled from the accounts present, and on
+  PostgreSQL the index of the list by e-mail.
+
+### Changed
+
+- **`GET identity/users` without `skip` answers a `continuationToken`** when another page follows; its items and its
+  `totalCount` are what they were. With `skip`, nothing changes, but it takes no `search`.
+- **On PostgreSQL, the accounts are listed in the order of the characters of their e-mail**, whatever the collation of
+  the database, `skip` included.
+- Creating an account, or changing its e-mail or display name, writes its words in the same transaction.
+
+### Updating from 9.2.0
+
+**Run the installation again**, with the new version: the application refuses to start until `0004` is applied. It took
+about 10 s on PostgreSQL and 20 s on SQL Server for 100,000 accounts on a developer's machine, and a script is given
+30 s by the drivers: with more accounts, set `Command Timeout` in the connection string of the installer.
+
+A host with a store of its own registers an `IAccountSearchStore`, without which `GET identity/users` fails unless it
+is given `skip`.
+
 ## [9.2.0] — 2026-11-16
 
 An event at every renewal of the security stamp. Since 9.1.0 a refresh is refused once the stamp changed, event or

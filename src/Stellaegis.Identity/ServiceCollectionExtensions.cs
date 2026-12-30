@@ -81,7 +81,9 @@ public static class ServiceCollectionExtensions
     {
         Guard.NotNull(services);
         services.TryAddSingleton<InMemoryIdentityData>();
-        services.TryAddSingleton<IAuthUserStore, InMemoryAuthUserStore>();
+        services.TryAddSingleton<InMemoryAuthUserStore>();
+        services.TryAddSingleton<IAuthUserStore>(provider => provider.GetRequiredService<InMemoryAuthUserStore>());
+        services.TryAddSingleton<IAccountSearchStore>(provider => provider.GetRequiredService<InMemoryAuthUserStore>());
         services.TryAddSingleton<ILoginEventStore, InMemoryLoginEventStore>();
         services.TryAddSingleton<IAccountTokenStore, InMemoryAccountTokenStore>();
         services.TryAddSingleton<IEmailVerificationStore, InMemoryEmailVerificationStore>();
@@ -109,6 +111,7 @@ public static class ServiceCollectionExtensions
         services.TryAddScoped<AccountService>();
         services.TryAddScoped<ProfileService>();
         services.TryAddScoped<AccountAdministrationService>();
+        services.TryAddScoped<AccountSearchService>();
         services.TryAddScoped<PasswordResetService>();
         services.TryAddScoped<ActivationService>();
         services.TryAddScoped<IdentityRetentionService>();

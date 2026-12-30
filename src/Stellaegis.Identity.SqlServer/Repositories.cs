@@ -1,4 +1,5 @@
 using System.Data;
+using System.Text.Json;
 using Microsoft.Data.SqlClient;
 using Stellaegis.Primitives;
 
@@ -28,6 +29,9 @@ internal sealed class UserRepository(SqlConnection connection, Func<SqlTransacti
         "user_unique_id, email, display_name, password_hash, is_enabled, email_verified, locale, time_zone, failed_login_count, " +
         "failed_login_last, blocked_until, created_at, created_by, modified_at, modified_by, last_login, is_deleted, deleted_at, deleted_by, " +
         "security_stamp";
+
+    // The same, of the accounts joined to their words, both tables having a user_unique_id.
+    private static readonly string UserColumns = "u." + Columns.Replace(", ", ", u.");
 
     public async Task<AuthUser?> FindAsync(Guid userUniqueId, CancellationToken cancellationToken)
     {
@@ -85,6 +89,88 @@ internal sealed class UserRepository(SqlConnection connection, Func<SqlTransacti
             users.Add(Read(reader));
         return users;
     }
+
+    public async Task<IReadOnlyList<AuthUser>> ListByEmailAsync(string? afterEmail, int limit, CancellationToken cancellationToken)
+    {
+        await using var command = new SqlCommand(
+            $"""
+            select top (@limit) {Columns} from ident.users
+            where is_deleted = 0 {(afterEmail is null ? "" : "and email > @after")}
+            order by email
+            """,
+            connection, transaction());
+        if (afterEmail is not null)
+            command.Parameters.Add("@after", SqlDbType.NVarChar, Sizes.Text).Value = afterEmail;
+        command.Parameters.Add("@limit", SqlDbType.Int).Value = limit;
+        await using var reader = await command.ExecuteReaderAsync(cancellationToken).ConfigureAwait(false);
+        var users = new List<AuthUser>();
+        while (await reader.ReadAsync(cancellationToken).ConfigureAwait(false))
+            users.Add(Read(reader));
+        return users;
+    }
+
+    // The index of the words is walked in its order from the first prefix, so a page costs what it returns, however
+    // many accounts match. An account whose several words begin with it is returned at the first of them only, on
+    // this page or on another. A further word is looked up for each account walked, one row at most: written as an
+    // "exists", the planner gathers every account of both words, and sorts them, to return one page. The two conditions on the cursor say one thing twice: the first is what the index
+    // seeks by, the second is exact.
+    public async Task<IReadOnlyList<AccountMatch>> SearchAsync(IReadOnlyList<string> prefixes, AccountMatchCursor? after, int limit, CancellationToken cancellationToken)
+    {
+        await using var command = new SqlCommand(
+            $"""
+            select top (@limit) w.term, {UserColumns}
+            from ident.user_search_terms as w
+            join ident.users as u on u.user_unique_id = w.user_unique_id
+            {string.Concat(prefixes.Skip(1).Select((_, i) => $"cross apply (select top (1) 1 as found from ident.user_search_terms as e where e.user_unique_id = w.user_unique_id and e.term like @other{i} escape N'\\') as e{i} "))}
+            where w.term like @prefix escape N'\'
+              and u.is_deleted = 0
+              and not exists (
+                select 1 from ident.user_search_terms as o
+                where o.user_unique_id = w.user_unique_id and o.term like @prefix escape N'\' and o.term < w.term)
+              {(after is null ? "" : "and w.term >= @afterTerm and (w.term > @afterTerm or w.user_unique_id > @afterId)")}
+            order by w.term, w.user_unique_id
+            """,
+            connection, transaction());
+        command.Parameters.Add("@prefix", SqlDbType.NVarChar, Sizes.Text).Value = BeginningWith(prefixes[0]);
+        for (var i = 1; i < prefixes.Count; i++)
+            command.Parameters.Add($"@other{i - 1}", SqlDbType.NVarChar, Sizes.Text).Value = BeginningWith(prefixes[i]);
+        command.Parameters.Add("@limit", SqlDbType.Int).Value = limit;
+        if (after is not null)
+        {
+            command.Parameters.Add("@afterTerm", SqlDbType.NVarChar, Sizes.Text).Value = after.Term;
+            command.Parameters.Add("@afterId", SqlDbType.UniqueIdentifier).Value = after.UserUniqueId;
+        }
+        await using var reader = await command.ExecuteReaderAsync(cancellationToken).ConfigureAwait(false);
+        var matches = new List<AccountMatch>();
+        while (await reader.ReadAsync(cancellationToken).ConfigureAwait(false))
+            matches.Add(new AccountMatch(reader.GetString("term"), Read(reader)));
+        return matches;
+    }
+
+    // Two words the module holds for two may be one under the collation of the column: made distinct under it.
+    public async Task InsertTermsAsync(Guid userUniqueId, IReadOnlyCollection<string> terms, CancellationToken cancellationToken)
+    {
+        await using var command = new SqlCommand(
+            """
+            insert into ident.user_search_terms (term, user_unique_id)
+            select distinct cast(value as nvarchar(320)) collate Latin1_General_100_CI_AI, @userUniqueId from openjson(@terms)
+            """,
+            connection, transaction());
+        command.Parameters.Add("@userUniqueId", SqlDbType.UniqueIdentifier).Value = userUniqueId;
+        command.Parameters.Add("@terms", SqlDbType.NVarChar, Sizes.Max).Value = JsonSerializer.Serialize(terms);
+        await command.ExecuteNonQueryAsync(cancellationToken).ConfigureAwait(false);
+    }
+
+    public async Task DeleteTermsAsync(Guid userUniqueId, CancellationToken cancellationToken)
+    {
+        await using var command = new SqlCommand("delete from ident.user_search_terms where user_unique_id = @userUniqueId", connection, transaction());
+        command.Parameters.Add("@userUniqueId", SqlDbType.UniqueIdentifier).Value = userUniqueId;
+        await command.ExecuteNonQueryAsync(cancellationToken).ConfigureAwait(false);
+    }
+
+    // The pattern of "begins with", what the person typed taken literally.
+    private static string BeginningWith(string prefix)
+        => prefix.Replace("\\", "\\\\").Replace("%", "\\%").Replace("_", "\\_").Replace("[", "\\[") + "%";
 
     public async Task<IReadOnlyList<AuthUser>> ListBlockedAsync(CancellationToken cancellationToken)
     {
@@ -157,7 +243,8 @@ internal sealed class UserRepository(SqlConnection connection, Func<SqlTransacti
         return await command.ExecuteNonQueryAsync(cancellationToken).ConfigureAwait(false) > 0;
     }
 
-    public async Task<bool> UpdateAsync(AuthUser user, CancellationToken cancellationToken)
+    /// <summary>Whether the e-mail or the display name changed, or <see langword="null"/> when there is no such account.</summary>
+    public async Task<bool?> UpdateAsync(AuthUser user, CancellationToken cancellationToken)
     {
         await using var command = new SqlCommand(
             """
@@ -175,6 +262,7 @@ internal sealed class UserRepository(SqlConnection connection, Func<SqlTransacti
                 modified_at = @ModifiedAt,
                 modified_by = @ModifiedBy,
                 last_login = @LastLogin
+            output cast(case when inserted.email = deleted.email and inserted.display_name = deleted.display_name then 0 else 1 end as bit)
             where user_unique_id = @UserUniqueId and is_deleted = 0
             """,
             connection, transaction());
@@ -192,7 +280,7 @@ internal sealed class UserRepository(SqlConnection connection, Func<SqlTransacti
         command.Parameters.Add("@ModifiedAt", SqlDbType.DateTimeOffset).Value = user.ModifiedAt;
         command.Parameters.Add("@ModifiedBy", SqlDbType.NVarChar, Sizes.Text).Value = user.ModifiedBy.Value;
         command.Parameters.Add("@LastLogin", SqlDbType.DateTimeOffset).Value = (object?)user.LastLogin ?? DBNull.Value;
-        return await command.ExecuteNonQueryAsync(cancellationToken).ConfigureAwait(false) > 0;
+        return (bool?)await command.ExecuteScalarAsync(cancellationToken).ConfigureAwait(false);
     }
 
     // One statement, on the stored count: two attempts at once both add one. The case reads the count before the

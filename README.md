@@ -124,9 +124,10 @@ a code the caller recognizes — `Credentials.Invalid`, `Account.LockedOut`, `Ac
 | `MfaService`, `LoginCodeService` | Enrolls an authenticator app (TOTP) or the e-mail as second step, checks a code; the codes by e-mail are kept by `ILoginCodeStore`, as every instance of the host reads them |
 | `RecoveryCodeService` | Issues the recovery codes of a second factor, hashed, and consumes one |
 | `AccountAdministrationService` | What an administrator does: create an account without a password and issue its activation link, issue a reset link, block, unblock, delete, reset the failed logins or the second factor; each write names its actor. An administrator never knows a password |
+| `AccountSearchService` | Reads the accounts a page at a time, all of them by e-mail, or those whose words begin with the words of a search |
 | `IdentityRetentionService` | Removes what identifies a person once it no longer serves: the trace of the logins, the expired tokens and verifications |
 
-The stores are ports, each atomic: `IAuthUserStore`, `IEmailVerificationStore`, `IAccountTokenStore`,
+The stores are ports, each atomic: `IAuthUserStore`, `IAccountSearchStore`, `IEmailVerificationStore`, `IAccountTokenStore`,
 `ILoginEventStore`, `IMfaStore`, `IAvatarStore`, `IRecoveryCodeStore`. `AddStellaegisIdentityInMemory` registers their in-memory
 form, for development and tests; `AddStellaegisIdentityPostgreSQL` and `AddStellaegisIdentitySqlServer` those of
 the two engines. A failed login is counted by the store in one write, `IAuthUserStore.RecordFailedLoginAsync`, so
@@ -332,13 +333,27 @@ by what it does to the person it reaches, and the host declares who may call it.
 
 | Route | Operation | Decided on the account |
 | --- | --- | --- |
-| `GET identity/users?skip=&take=`, `POST identity/users/lookup`, `GET identity/users/{id}` | `users.read` | no |
+| `GET identity/users?search=&continuationToken=&take=`, `POST identity/users/lookup`, `GET identity/users/{id}` | `users.read` | no |
 | `POST identity/users` | `users.create` | no: the person does not exist yet |
 | `POST identity/users/{id}/activation` | `users.create` | yes |
 | `POST identity/users/{id}/block`, `/unblock` | `users.block` | yes |
 | `POST identity/users/{id}/reset-failed-logins`, `/reset-mfa`, `/password-reset`, `/email` | `users.recover` | yes |
 | `DELETE identity/users/{id}` | `users.delete` | yes |
 | `GET identity/security/blocked-users` | `security.read` | no |
+
+**The list holds however many accounts there are.** `GET identity/users` answers a page, `take` accounts at most, 50
+unless given and 500 at most, with a `continuationToken` when another follows: sent back with the same `search`, it
+reads the page after, which costs what the first did. Without `search`, every account, by e-mail. With one, the accounts
+having, for each word typed, a word that begins with it — in the display name or in the e-mail, whatever the case and
+the accents: `dup` finds Marie Dupont, `hel mar` finds Hélène Martin, `@acme.test` everyone at that domain —, in the order
+of the word found. It looks at the beginning of the words, never inside them, which is what an index serves.
+`totalCount` is every account, whatever the search, counted for the first page. A `take` out of bounds answers 400
+`Page.Invalid`, a search over 200 characters or 8 words `Search.Invalid`, a token of something else
+`ContinuationToken.Invalid`. `skip`, the paging before 9.3.0, still answers, without a search: its cost grows with the
+accounts it skips.
+
+The words of an account are kept in `ident.user_search_terms`, written in the transaction that creates or renames the
+account, and deleted with it. A host with a store of its own implements `IAccountSearchStore` beside `IAuthUserStore`.
 
 **A gesture on an account is decided on that account.** Who may block a colleague is not thereby free to block an
 administrator, remove their second factor or reset their password: holding the operation would otherwise be holding

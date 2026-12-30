@@ -16,7 +16,7 @@ public sealed class InMemoryIdentityData
     internal ConcurrentDictionary<Guid, LoginCode> LoginCodes { get; } = new();
 }
 
-internal sealed class InMemoryAuthUserStore(InMemoryIdentityData data) : IAuthUserStore
+internal sealed class InMemoryAuthUserStore(InMemoryIdentityData data) : IAuthUserStore, IAccountSearchStore
 {
     private readonly Lock _failures = new();
 
@@ -38,6 +38,29 @@ internal sealed class InMemoryAuthUserStore(InMemoryIdentityData data) : IAuthUs
             .OrderBy(user => user.Email, StringComparer.Ordinal)
             .Skip(skip).Take(take)
             .ToList());
+
+    public Task<IReadOnlyList<AuthUser>> ListByEmailAsync(string? afterEmail, int limit, CancellationToken cancellationToken = default)
+        => Task.FromResult<IReadOnlyList<AuthUser>>(data.Users.Values
+            .Where(user => !user.IsDeleted && (afterEmail is null || string.CompareOrdinal(user.Email, afterEmail) > 0))
+            .OrderBy(user => user.Email, StringComparer.Ordinal)
+            .Take(limit)
+            .ToList());
+
+    public Task<IReadOnlyList<AccountMatch>> SearchAsync(IReadOnlyList<string> prefixes, AccountMatchCursor? after, int limit, CancellationToken cancellationToken = default)
+    {
+        var matches = new List<AccountMatch>();
+        foreach (var user in data.Users.Values.Where(user => !user.IsDeleted))
+        {
+            var terms = AccountSearchTerms.Of(user.Email, user.DisplayName);
+            if (prefixes.All(prefix => terms.Any(term => term.StartsWith(prefix, StringComparison.Ordinal))))
+                matches.Add(new AccountMatch(terms.Where(term => term.StartsWith(prefixes[0], StringComparison.Ordinal)).Min(StringComparer.Ordinal)!, user));
+        }
+        return Task.FromResult<IReadOnlyList<AccountMatch>>(matches
+            .Where(match => after is null || string.CompareOrdinal(match.Term, after.Term) is var order && (order > 0 || (order == 0 && match.Account.UserUniqueId.CompareTo(after.UserUniqueId) > 0)))
+            .OrderBy(match => match.Term, StringComparer.Ordinal).ThenBy(match => match.Account.UserUniqueId)
+            .Take(limit)
+            .ToList());
+    }
 
     public Task<IReadOnlyList<AuthUser>> ListBlockedAsync(CancellationToken cancellationToken = default)
         => Task.FromResult<IReadOnlyList<AuthUser>>(data.Users.Values.Where(user => user.IsBlockedAtDoor).ToList());

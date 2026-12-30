@@ -9,7 +9,7 @@ using SqlServerDatabase = Stellaegis.Identity.SqlServer.IdentityDatabase;
 namespace Stellaegis.Identity.Tests;
 
 /// <summary>
-/// A database installed by Identity 7 — the script 0001 alone — takes the scripts 0002 and 0003 by running the
+/// A database installed by Identity 7 — the script 0001 alone — takes the scripts 0002 to 0004 by running the
 /// installation again, as an installer upgrading does, and refuses the application until it has. Each engine in a database of its
 /// own, created and dropped by the test, so that the schema the store tests share is never touched.
 /// </summary>
@@ -29,6 +29,9 @@ public abstract class UpgradeTests
 
     /// <summary>The literal of a boolean in the SQL of the engine.</summary>
     protected abstract string Boolean(bool value);
+
+    /// <summary>What precedes a literal holding any character in the SQL of the engine.</summary>
+    protected virtual string Text => string.Empty;
 
     /// <summary>Creates the database of the test on the server, dropping one left by an earlier run.</summary>
     protected abstract Task CreateDatabaseAsync(string server);
@@ -54,7 +57,7 @@ public abstract class UpgradeTests
     protected const string Database = "stellaegis_identity_upgrade_tests";
 
     [Fact]
-    public async Task A_database_of_Identity_7_takes_the_scripts_0002_and_0003_by_installing_again()
+    public async Task A_database_of_Identity_7_takes_the_scripts_0002_to_0004_by_installing_again()
     {
         var server = Environment.GetEnvironmentVariable(Variable);
         Assert.SkipWhen(string.IsNullOrWhiteSpace(server), $"{Variable} is not set.");
@@ -68,17 +71,17 @@ public abstract class UpgradeTests
         {
             await DatabaseLifecycle.InstallAsync([Version7], frame, Open, AppRole, Actor.Job("tests"), ct);
             await ExecuteAsync(server!, $"insert into ident.email_verifications (email, purpose, code, created_at, expires_at) values ('jane@acme.test', 'registration', '123456', {Now}, {Now})", ct);
-            foreach (var email in new[] { "jane@acme.test", "john@acme.test" })
+            foreach (var (email, name) in new[] { ("jane.martin@acme.test", "Hélène Dupont-O’Brien"), ("john@acme.test", "John, Smith") })
                 await ExecuteAsync(server!,
                     "insert into ident.users (user_unique_id, email, display_name, is_enabled, email_verified, created_at, created_by, modified_at, modified_by) "
-                    + $"values ('{Guid.NewGuid()}', '{email}', 'Someone', {Boolean(true)}, {Boolean(false)}, {Now}, 'install', {Now}, 'install')", ct);
+                    + $"values ('{Guid.NewGuid()}', '{email}', {Text}'{name}', {Boolean(true)}, {Boolean(false)}, {Now}, 'install', {Now}, 'install')", ct);
 
             // The application refuses a database the package is ahead of.
             var refused = await Assert.ThrowsAsync<InvalidOperationException>(() => DatabaseLifecycle.VerifyAsync([Declaration], frame, OpenApplication, ct));
             Assert.Contains("0002_ident.sql", refused.Message);
 
             var report = await DatabaseLifecycle.InstallAsync([Declaration], frame, Open, AppRole, Actor.Job("tests"), ct);
-            Assert.Equal(["identity: 0002_ident.sql", "identity: 0003_ident.sql"], report.Applied);
+            Assert.Equal(["identity: 0002_ident.sql", "identity: 0003_ident.sql", "identity: 0004_ident.sql"], report.Applied);
             Assert.Equal(["identity: 0001_ident.sql"], report.Skipped);
             await DatabaseLifecycle.VerifyAsync([Declaration], frame, OpenApplication, ct);
 
@@ -90,6 +93,15 @@ public abstract class UpgradeTests
 
             // Every account present has a stamp of its own.
             Assert.Equal(2, await CountAsync(server!, "select count(distinct security_stamp) from ident.users", ct));
+
+            // Every account present is found by its words, as the module would have written them.
+            foreach (var (email, name) in new[] { ("jane.martin@acme.test", "Hélène Dupont-O’Brien"), ("john@acme.test", "John, Smith") })
+            {
+                var terms = AccountSearchTerms.Of(email, name);
+                Assert.Equal(terms.Count, await CountAsync(server!, $"select count(*) from ident.user_search_terms t join ident.users u on u.user_unique_id = t.user_unique_id where u.email = '{email}'", ct));
+                foreach (var term in terms)
+                    Assert.Equal(1, await CountAsync(server!, $"select count(*) from ident.user_search_terms t join ident.users u on u.user_unique_id = t.user_unique_id where u.email = '{email}' and t.term = '{term.Replace("'", "''")}'", ct));
+            }
         }
         finally
         {
@@ -200,6 +212,9 @@ public sealed class SqlServerUpgradeTests : UpgradeTests
 
     /// <inheritdoc/>
     protected override string Now => "sysdatetimeoffset()";
+
+    /// <inheritdoc/>
+    protected override string Text => "N";
 
     /// <inheritdoc/>
     protected override string Boolean(bool value) => value ? "1" : "0";
