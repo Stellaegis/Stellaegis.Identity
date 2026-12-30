@@ -5,7 +5,7 @@ All notable changes to this project are documented in this file.
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and this project
 adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
-## [Unreleased] — 9.4.0
+## [9.4.0] — 2026-12-30
 
 An administrator signs a person out everywhere, without blocking them.
 
@@ -15,6 +15,10 @@ An administrator signs a person out everywhere, without blocking them.
   the security stamp of the account is renewed, for the reason `sign_out`. An issuer refuses the next token at once, and
   every session closes within `Session:ValidationInterval`. A host already subscribed to `UserSecurityStampRenewedEvent`
   has nothing to add.
+
+### Changed
+
+- **Npgsql 10.0.4 and Microsoft.Extensions 10.0.16.**
 
 ## [9.3.0] — 2026-12-30
 
