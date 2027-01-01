@@ -5,6 +5,22 @@ All notable changes to this project are documented in this file.
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and this project
 adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [Unreleased] — 9.5.0
+
+An invitation opened under another account says which one to take.
+
+### Changed
+
+- **`/invitation`, signed in under another address**, names the address invited and the one signed in, and offers "Switch
+  account": the session is closed, and the invitation comes back, to sign in or to create the account. It said only that the
+  invitation was for another address, with no way out. ⚠ Whoever holds the link and is signed in now reads the address invited;
+  without a session, the page still names nobody.
+
+### Updating from 9.4.0
+
+Nothing changes in the code of a host, nor in the schema. A host that replaces the page keeps its own. One that overrides the
+text `Invitation.OtherAccountHelp` may now use `{0}`, the address invited, and `{1}`, the one signed in.
+
 ## [9.4.0] — 2026-12-30
 
 An administrator signs a person out everywhere, without blocking them.

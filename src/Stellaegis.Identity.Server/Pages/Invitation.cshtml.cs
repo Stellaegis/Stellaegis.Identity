@@ -8,9 +8,10 @@ namespace Stellaegis.Identity.Server.Pages;
 /// An invitation, from the link a person received: accepted under the account signed in when it carries the address
 /// invited, or under an account created here at that address. The page names nothing the invitation carries — neither
 /// the compartment, nor who invited, nor the roles — and reads the token without spending it until the person
-/// submits. Without the host's <see cref="IInvitationAcceptance"/>, it is not there.
+/// submits. It names the address invited to whoever is signed in under another, who could not tell otherwise which
+/// account to take. Without the host's <see cref="IInvitationAcceptance"/>, it is not there.
 /// </summary>
-internal sealed class InvitationModel(InvitationService invitations, PasswordRules passwords, IdentityTexts texts) : PageModel
+internal sealed class InvitationModel(InvitationService invitations, PasswordRules passwords, CookieSignIn signIn, IdentityTexts texts) : PageModel
 {
     /// <summary>What the page offers the person.</summary>
     public enum Step
@@ -21,7 +22,7 @@ internal sealed class InvitationModel(InvitationService invitations, PasswordRul
         /// <summary>The account signed in carries the address invited: it accepts.</summary>
         Accept,
 
-        /// <summary>The account signed in carries another address: it does not accept.</summary>
+        /// <summary>The account signed in carries another address: its person switches account.</summary>
         OtherAccount,
 
         /// <summary>An account holds the address invited, not signed in: its person signs in first.</summary>
@@ -39,12 +40,20 @@ internal sealed class InvitationModel(InvitationService invitations, PasswordRul
 
     public Step Current { get; private set; }
 
+    /// <summary>The address invited, named at <see cref="Step.OtherAccount"/> alone.</summary>
+    public string? InvitedEmail { get; private set; }
+
+    /// <summary>The address of the account signed in, at <see cref="Step.OtherAccount"/>.</summary>
+    public string? SignedInEmail { get; private set; }
+
     public IReadOnlyList<string> Rules => passwords.Describe();
 
     public PasswordPolicy Policy => passwords.Policy;
 
     /// <summary>The login page, coming back here once signed in.</summary>
-    public string SignInPath => Links.WithReturnUrl(IdentityCookie.LoginPath, $"/invitation?token={Uri.EscapeDataString(Token ?? "")}");
+    public string SignInPath => Links.WithReturnUrl(IdentityCookie.LoginPath, OwnPath);
+
+    private string OwnPath => $"/invitation?token={Uri.EscapeDataString(Token ?? "")}";
 
     public sealed class InputModel
     {
@@ -80,6 +89,16 @@ internal sealed class InvitationModel(InvitationService invitations, PasswordRul
         }
         TempData["Notice"] = "Invitation.Accepted";
         return Redirect("/account");
+    }
+
+    /// <summary>Closes the open session and comes back, to sign in or to create the account, whichever the address invited needs.</summary>
+    public async Task<IActionResult> OnPostSwitchAsync()
+    {
+        if (!invitations.IsOpen)
+            return NotFound();
+        this.KeepTokenFromReferrers();
+        await signIn.SignOutAsync(HttpContext);
+        return Redirect(OwnPath);
     }
 
     public async Task<IActionResult> OnPostCreateAsync(CancellationToken cancellationToken)
@@ -124,7 +143,12 @@ internal sealed class InvitationModel(InvitationService invitations, PasswordRul
         if (await invitations.FindAsync(Token, cancellationToken) is not { } offer)
             return Step.Invalid;
         if (this.UserId() is not null)
-            return string.Equals(Emails.Normalize(this.UserEmail()), offer.Email, StringComparison.Ordinal) ? Step.Accept : Step.OtherAccount;
+        {
+            if (string.Equals(Emails.Normalize(this.UserEmail()), offer.Email, StringComparison.Ordinal))
+                return Step.Accept;
+            (InvitedEmail, SignedInEmail) = (offer.Email, this.UserEmail());
+            return Step.OtherAccount;
+        }
         return await invitations.HasAccountAsync(offer.Email, cancellationToken) ? Step.SignIn : Step.Create;
     }
 }

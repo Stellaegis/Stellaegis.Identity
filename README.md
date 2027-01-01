@@ -24,7 +24,7 @@ The library targets .NET 10 and is released under the MIT license.
 | `Stellaegis.Identity.Client` | The HTTP source of the blocked accounts, for a resource server apart from the host that holds the accounts | `Stellaegis.Primitives.Hosting` |
 | `Stellaegis.Identity.Server` | The pages a person signs in and manages their account with, as a Razor class library the host mounts | `Stellaegis.Identity.AspNetCore`, ASP.NET Core |
 
-The six packages share one version. They started at the major version of Stellaegis.Primitives, 5; 9.4.0 runs
+The six packages share one version. They started at the major version of Stellaegis.Primitives, 5; 9.5.0 runs
 on Primitives 6.1.0.
 
 ## A host, in full
@@ -450,15 +450,16 @@ system, without spending the token; `AcceptAsync(token, subject, emailVerified)`
 everything again and apply it. Identity creates an account on an invitation only by asking that port, and without it
 `/invitation` is not there: an invitation is a gesture of the composition, visible.
 
-`/invitation?token=…` names nothing the invitation carries — neither the compartment, nor who invited, nor the roles
-— and sends no referrer. Signed in under the address invited, the person accepts; signed in under another, the page
-says the invitation is that address's only; an account holds the address, the person signs in to it and comes
-back; none does, the person chooses a name and a password, the account is created at the address invited — its own
-creator, whatever `SelfRegistration` says —, the invitation is accepted, and the person signs in. A link that came
-by e-mail proves the address, on the account created as on one that accepts; a link handed over proves nothing,
-and an account whose address is unproven does not accept yet: the page tells its person to verify the address from
-the account, then open the same link again, which still holds. If the invitation no longer holds between the creation and
-the acceptance, the account stays, granted nothing. `InvitationService` carries the same for a host's own pages.
+`/invitation?token=…` names nothing the invitation carries — neither the compartment, nor who invited, nor the roles —
+and sends no referrer. Signed in under the address invited, the person accepts; signed in under another, the page
+names both addresses, and "Switch account" closes the session and comes back to the invitation; an account holds the
+address, the person signs in to it and comes back; none does, the person chooses a name and a password, the account is
+created at the address invited — its own creator, whatever `SelfRegistration` says —, the invitation is accepted, and
+the person signs in. A link that came by e-mail proves the address, on the account created as on one that accepts; a
+link handed over proves nothing, and an account whose address is unproven does not accept yet: the page tells its
+person to verify the address from the account, then open the same link again, which still holds. If the invitation no
+longer holds between the creation and the acceptance, the account stays, granted nothing. `InvitationService` carries
+the same for a host's own pages.
 
 ## The pages
 

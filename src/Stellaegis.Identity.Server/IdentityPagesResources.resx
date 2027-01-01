@@ -734,7 +734,7 @@
     <value>Accept the invitation</value>
   </data>
   <data name="Invitation.OtherAccountHelp" xml:space="preserve">
-    <value>This invitation is for another address than the one of the account signed in: only the account of that address accepts it.</value>
+    <value>This invitation is for {0}. The account signed in is that of {1}. Switching account lets it be accepted.</value>
   </data>
   <data name="Invitation.SignInHelp" xml:space="preserve">
     <value>An account exists for the invited address: signing in to it comes first, then the acceptance.</value>

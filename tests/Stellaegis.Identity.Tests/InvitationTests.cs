@@ -200,7 +200,18 @@ public sealed class InvitationTests
         var john = new Browser(app);
         await john.PostFormAsync("/login", new Dictionary<string, string> { ["Input.Email"] = "john@acme.test", ["Input.Password"] = "Correct-Horse-9" }, Ct);
         await john.GetAsync($"/invitation?token={token}", Ct);
-        Assert.Contains("only the account of that address accepts it", john.Html);
+        Assert.Contains("jane@acme.test", john.Html);   // both addresses named: which account to take is plain
+        Assert.Contains("john@acme.test", john.Html);
+        Assert.DoesNotContain("handler=Accept", john.Html);
+
+        // Switching closes the session and comes back to the invitation, which now asks to sign in.
+        var switched = await john.PostFormAsync($"/invitation?token={token}", _ => new Dictionary<string, string> { ["Token"] = token }, Ct, postPath: "/invitation?handler=Switch");
+        Assert.Equal($"/invitation?token={token}", switched.Headers.Location!.ToString());
+        Assert.False(john.HasCookie(IdentityCookie.CookieName));
+        await john.GetAsync($"/invitation?token={token}", Ct);
+        Assert.Contains("/login?return_url=", john.Html);
+        Assert.DoesNotContain("jane@acme.test", john.Html);   // without a session, the page names nobody
+        Assert.Empty(invitations.Accepted);
 
         var jane = new Browser(app);
         await jane.PostFormAsync("/login", new Dictionary<string, string> { ["Input.Email"] = "jane@acme.test", ["Input.Password"] = "Correct-Horse-9" }, Ct);

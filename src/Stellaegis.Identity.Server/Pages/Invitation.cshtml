@@ -24,7 +24,12 @@
 
     case InvitationModel.Step.OtherAccount:
         <h2 class="auth-h2">@T["Invitation.Heading"]</h2>
-        <p class="auth-help">@T["Invitation.OtherAccountHelp"]</p>
+        <p class="auth-help">@T.Format("Invitation.OtherAccountHelp", Model.InvitedEmail!, Model.SignedInEmail!)</p>
+        <form class="auth-form" method="post" asp-page-handler="Switch">
+            <input type="hidden" asp-for="Token" />
+            <button class="auth-btn" type="submit">@T["Login.Session.Switch"]</button>
+            <partial name="_Errors" />
+        </form>
         break;
 
     case InvitationModel.Step.SignIn:
