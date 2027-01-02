@@ -13,8 +13,9 @@ public sealed class AccountTests
         using var host = new TestHost();
         var id = await host.CreateUserAsync();
         var account = host.Get<AccountService>();
-        var user = (await host.Get<IAuthUserStore>().GetByUniqueIdAsync(id))!;
-        user.FailedLoginCount = 3;
+        var users = host.Get<IAuthUserStore>();
+        for (var i = 0; i < 2; i++)
+            await users.RecordFailedLoginAsync(id, host.Clock.Now, 5, TimeSpan.FromMinutes(15));
 
         Assert.Equal(IdentityErrors.InvalidCurrentPassword, (await account.ChangePasswordAsync(id, "nope", "New-Horse-10")).Error);
         Assert.Equal(IdentityErrors.PasswordRejectedCode, (await account.ChangePasswordAsync(id, "Correct-Horse-9", "weak")).Error!.Code);
@@ -22,6 +23,7 @@ public sealed class AccountTests
 
         Assert.True((await account.VerifyCurrentPasswordAsync(id, "New-Horse-10")).IsSuccess);
         Assert.Equal(IdentityErrors.InvalidCurrentPassword, (await account.VerifyCurrentPasswordAsync(id, "Correct-Horse-9")).Error);
+        var user = (await users.GetByUniqueIdAsync(id))!;
         Assert.Equal(1, user.FailedLoginCount);   // the wrong one just typed; the three before went with the change
         Assert.Null(user.BlockedUntil);
         Assert.Equal(user.AsActor(), user.ModifiedBy);

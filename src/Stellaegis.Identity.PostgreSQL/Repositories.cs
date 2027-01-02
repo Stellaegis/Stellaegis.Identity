@@ -261,6 +261,32 @@ internal sealed class UserRepository(NpgsqlConnection connection, Func<NpgsqlTra
         return (bool?)await command.ExecuteScalarAsync(cancellationToken).ConfigureAwait(false);
     }
 
+    // One statement, on the row as it is. The stamp tells whether the account is still the one whose password was verified: it
+    // changes with the password, a block, the second factor and the e-mail, and not with a hash remade by another login.
+    public async Task<bool> RecordLoginAsync(AuthUser user, DateTimeOffset now, bool completed, string? rehashed, CancellationToken cancellationToken)
+    {
+        await using var command = new NpgsqlCommand(
+            """
+            update ident.users
+            set last_login = @now,
+                password_hash = case when password_hash = @verified then coalesce(@rehashed, password_hash) else password_hash end,
+                failed_login_count = case when @completed then 0 else failed_login_count end,
+                failed_login_last = case when @completed then null else failed_login_last end,
+                blocked_until = case when @completed then null else blocked_until end
+            where user_unique_id = @userUniqueId and is_deleted = false and is_enabled = true
+              and password_hash is not null and security_stamp = @securityStamp
+              and (blocked_until is null or blocked_until <= @now)
+            """,
+            connection, transaction());
+        command.Parameters.Add("userUniqueId", NpgsqlDbType.Uuid).Value = user.UserUniqueId;
+        command.Parameters.Add("securityStamp", NpgsqlDbType.Text).Value = user.SecurityStamp;
+        command.Parameters.Add("verified", NpgsqlDbType.Text).Value = (object?)user.PasswordHash ?? DBNull.Value;
+        command.Parameters.Add("rehashed", NpgsqlDbType.Text).Value = (object?)rehashed ?? DBNull.Value;
+        command.Parameters.Add("completed", NpgsqlDbType.Boolean).Value = completed;
+        command.Parameters.Add("now", NpgsqlDbType.TimestampTz).Value = now;
+        return await command.ExecuteNonQueryAsync(cancellationToken).ConfigureAwait(false) > 0;
+    }
+
     // One statement, on the stored count: two attempts at once both add one. The case reads the count before the
     // update, as every expression of a set clause does.
     public async Task<FailedLogin?> RecordFailedLoginAsync(Guid userUniqueId, DateTimeOffset now, int maxAttempts, DateTimeOffset lockedUntil, CancellationToken cancellationToken)

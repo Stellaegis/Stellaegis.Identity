@@ -122,6 +122,13 @@ internal sealed class PostgreSqlIdentityStore
         return await uow.Repo<UserRepository>().RenewSecurityStampAsync(userUniqueId, securityStamp, cancellationToken).ConfigureAwait(false);
     }
 
+    async Task<bool> IAuthUserStore.RecordLoginAsync(AuthUser user, DateTimeOffset now, bool completed, string? rehashed, CancellationToken cancellationToken)
+    {
+        Guard.NotNull(user);
+        await using var uow = await _units.OpenAsync(cancellationToken).ConfigureAwait(false);
+        return await uow.Repo<UserRepository>().RecordLoginAsync(user, now, completed, rehashed, cancellationToken).ConfigureAwait(false);
+    }
+
     async Task<FailedLogin?> IAuthUserStore.RecordFailedLoginAsync(Guid userUniqueId, DateTimeOffset now, int maxAttempts, TimeSpan lockoutDuration, CancellationToken cancellationToken)
     {
         await using var uow = await _units.OpenAsync(cancellationToken).ConfigureAwait(false);

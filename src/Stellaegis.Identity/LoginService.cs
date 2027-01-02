@@ -89,17 +89,21 @@ public sealed class LoginService(
                 return LoginResult.Failure(IdentityErrors.InvalidCredentials);
             }
 
-            user.FailedLoginCount = 0;
-            user.FailedLoginLast = null;
-            user.BlockedUntil = null;
-            user.LastLogin = now;
+            // The failed logins are forgotten by a complete login only: forgotten here while a second factor is due, whoever
+            // holds the password would type it again before each lockout, and try codes without end.
+            var secondFactorDue = await mfa.IsEnabledAsync(user.UserUniqueId, cancellationToken);
             // The one moment the password is held in clear and known good: a hash made with a former iteration count is remade.
-            if (hasher.NeedsRehash(user.PasswordHash))
-                user.PasswordHash = hasher.Hash(password);
-            await users.UpdateAsync(user, cancellationToken);
+            var rehashed = hasher.NeedsRehash(user.PasswordHash) ? hasher.Hash(password) : null;
+            // Verifying the password takes long enough for the account to change meanwhile: blocked, or given another password.
+            if (!await users.RecordLoginAsync(user, now, completed: !secondFactorDue, rehashed, cancellationToken))
+            {
+                logger.LogWarning("Login refused for {UserUniqueId}: the account changed while its password was verified", user.UserUniqueId);
+                await RecordAsync(user.UserUniqueId, normalized, false, LoginFailureReasons.InvalidCredentials, ipAddress, userAgent, now, cancellationToken);
+                return LoginResult.Failure(IdentityErrors.InvalidCredentials);
+            }
             await RecordAsync(user.UserUniqueId, normalized, true, null, ipAddress, userAgent, now, cancellationToken);
 
-            if (await mfa.IsEnabledAsync(user.UserUniqueId, cancellationToken))
+            if (secondFactorDue)
             {
                 logger.LogInformation("Second factor required for {Email}", user.Email);
                 return LoginResult.MfaRequired(user.UserUniqueId, user.Email);
@@ -145,7 +149,7 @@ public sealed class LoginService(
         try
         {
             var user = await users.GetByUniqueIdAsync(userUniqueId, cancellationToken);
-            if (user is null || user.IsBlockedAtDoor)
+            if (!HasSession(user))
                 return LoginResult.Failure(IdentityErrors.AccountBlocked);
             var now = clock.GetUtcNow();
             if (user.BlockedUntil is { } until && until > now)
@@ -163,12 +167,12 @@ public sealed class LoginService(
                     : LoginResult.Failure(IdentityErrors.InvalidMfaCode);
             }
 
-            // The wrong codes of this login are forgotten with its success, as the wrong passwords were with the password's.
-            if (user.FailedLoginCount > 0)
+            // The login is complete: its wrong passwords and its wrong codes are forgotten together. Refused when the account
+            // changed since it was read, or was locked out by codes sent at the same time as this one.
+            if (!await users.RecordLoginAsync(user, now, completed: true, cancellationToken: cancellationToken))
             {
-                user.FailedLoginCount = 0;
-                user.FailedLoginLast = null;
-                await users.UpdateAsync(user, cancellationToken);
+                logger.LogWarning("Login refused for {UserUniqueId}: the account changed while its second factor was verified", user.UserUniqueId);
+                return LoginResult.Failure(IdentityErrors.AccountBlocked);
             }
             logger.LogInformation("Login of {Email} completed by its second factor", user.Email);
             return LoginResult.Success(await BuildPrincipalAsync(user, methods, now, authenticationType, cancellationToken));

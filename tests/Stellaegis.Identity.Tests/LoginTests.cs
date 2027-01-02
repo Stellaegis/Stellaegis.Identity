@@ -164,6 +164,52 @@ public sealed class LoginTests
         Assert.Equal(0, (await host.Get<IAuthUserStore>().GetByUniqueIdAsync(id))!.FailedLoginCount);
     }
 
+    [Theory]
+    [InlineData(MfaMethod.Totp, "000000")]
+    [InlineData(MfaMethod.Email, "000000")]
+    [InlineData(MfaMethod.Totp, "ABCDE-FGHJK")]   // a recovery code
+    public async Task The_password_typed_again_does_not_forget_the_wrong_second_factors(string method, string wrong)
+    {
+        using var host = new TestHost(o => { o.LoginPolicy.MaxFailedAttempts = 3; o.Mfa.AllowedMethods = [MfaMethod.Totp, MfaMethod.Email]; });
+        var id = await host.CreateUserAsync();
+        if (method == MfaMethod.Email)
+            Assert.True((await host.Get<MfaService>().EnableEmailAsync(id)).IsSuccess);
+        else
+            await EnrollAuthenticatorAsync(host, id);
+        await host.Get<RecoveryCodeService>().GenerateAsync(id);
+        await host.Get<LoginCodeService>().GenerateAsync(id);
+        var login = host.Get<LoginService>();
+
+        Assert.Equal(LoginStep.RequiresMfa, (await login.AuthenticateAsync("jane@acme.test", "Correct-Horse-9")).Step);
+        Assert.Equal(LoginStep.Failed, (await login.CompleteWithSecondFactorAsync(id, wrong)).Step);
+        Assert.Equal(LoginStep.Failed, (await login.CompleteWithSecondFactorAsync(id, wrong)).Step);
+        Assert.Equal(LoginStep.RequiresMfa, (await login.AuthenticateAsync("jane@acme.test", "Correct-Horse-9")).Step);
+
+        Assert.Equal(LoginStep.LockedOut, (await login.CompleteWithSecondFactorAsync(id, wrong)).Step);
+        Assert.Equal(LoginStep.LockedOut, (await login.AuthenticateAsync("jane@acme.test", "Correct-Horse-9")).Step);
+    }
+
+    [Fact]
+    public async Task Wrong_passwords_are_forgotten_by_the_login_and_wait_for_the_second_factor_when_one_is_due()
+    {
+        using var host = new TestHost();
+        var id = await host.CreateUserAsync();
+        var login = host.Get<LoginService>();
+        async Task<int> CountAsync() => (await host.Get<IAuthUserStore>().GetByUniqueIdAsync(id))!.FailedLoginCount;
+
+        await login.AuthenticateAsync("jane@acme.test", "wrong");
+        Assert.Equal(1, await CountAsync());
+        Assert.True((await login.AuthenticateAsync("jane@acme.test", "Correct-Horse-9")).Succeeded);
+        Assert.Equal(0, await CountAsync());
+
+        var secret = await EnrollAuthenticatorAsync(host, id);
+        await login.AuthenticateAsync("jane@acme.test", "wrong");
+        Assert.Equal(LoginStep.RequiresMfa, (await login.AuthenticateAsync("jane@acme.test", "Correct-Horse-9")).Step);
+        Assert.Equal(1, await CountAsync());
+        Assert.True((await login.CompleteWithSecondFactorAsync(id, CodeOf(secret, host))).Succeeded);
+        Assert.Equal(0, await CountAsync());
+    }
+
     [Fact]
     public async Task Once_locked_out_a_second_factor_is_refused_before_it_is_read_and_counts_nothing_more()
     {

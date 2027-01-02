@@ -131,7 +131,10 @@ The stores are ports, each atomic: `IAuthUserStore`, `IAccountSearchStore`, `IEm
 `ILoginEventStore`, `IMfaStore`, `IAvatarStore`, `IRecoveryCodeStore`. `AddStellaegisIdentityInMemory` registers their in-memory
 form, for development and tests; `AddStellaegisIdentityPostgreSQL` and `AddStellaegisIdentitySqlServer` those of
 the two engines. A failed login is counted by the store in one write, `IAuthUserStore.RecordFailedLoginAsync`, so
-that attempts sent together all count and a lockout cannot be outrun.
+that attempts sent together all count and a lockout cannot be outrun. A login is recorded the same way,
+`IAuthUserStore.RecordLoginAsync`: it forgets the failed logins once complete — a right password whose second factor is
+still due forgets none —, and is refused when the account was blocked, locked out or given another password while it was
+being verified.
 
 ### The links an account receives
 

@@ -5,6 +5,26 @@ All notable changes to this project are documented in this file.
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and this project
 adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [Unreleased]
+
+### Security
+
+- **The password typed again no longer forgets the wrong second factors.** The count of the failed logins went back to zero
+  as soon as the password held, before the second factor: whoever held a password could try codes without ever locking the
+  account out, nor the person being told. It now does once the login is complete.
+- **A login no longer undoes what changed while it verified the password.** It wrote the whole account back as it had read it:
+  a block, a lockout or a new password set in between was lost. It now writes what a login changes, on the account as it is,
+  and is refused when the account was blocked, locked out or given another password meanwhile.
+
+### Added
+
+- **`IAuthUserStore.RecordLoginAsync`**, which a store written outside the package implements.
+
+### Changed
+
+- **The accounts in memory are copies**, as those of a database: changing an `AuthUser` that was read writes nothing until it
+  is given back to the store.
+
 ## [9.5.0] — 2027-01-01
 
 An invitation opened under another account says which one to take.

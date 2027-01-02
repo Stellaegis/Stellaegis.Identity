@@ -34,6 +34,17 @@ public interface IAuthUserStore
     Task<bool> RenewSecurityStampAsync(Guid userUniqueId, string securityStamp, CancellationToken cancellationToken = default);
 
     /// <summary>
+    /// Records, at <paramref name="now"/>, that the person proved who they are to the account as
+    /// <paramref name="user"/> was read: the last login; the failed logins and the lockout forgotten when
+    /// <paramref name="completed"/>, and left as they are while a second factor is still due; and
+    /// <paramref name="rehashed"/>, the same password hashed anew, in place of the hash that was verified and of no
+    /// other. One write on the row as it is: <see langword="false"/>, and nothing written, when the account was
+    /// disabled, deleted, locked out, left without a password or given another security stamp since it was read. The
+    /// login is then refused.
+    /// </summary>
+    Task<bool> RecordLoginAsync(AuthUser user, DateTimeOffset now, bool completed, string? rehashed = null, CancellationToken cancellationToken = default);
+
+    /// <summary>
     /// Counts one more failed login against the account — a wrong password, a wrong second factor —, at
     /// <paramref name="now"/>, and locks the account out until <paramref name="now"/> plus
     /// <paramref name="lockoutDuration"/> once the count reaches <paramref name="maxAttempts"/>. The count and the

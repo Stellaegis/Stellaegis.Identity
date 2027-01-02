@@ -51,7 +51,10 @@ public sealed class AuthUser
     /// <summary>Whether the person may sign in. An administrator disables an account; a disabled account is blocked at the door.</summary>
     public bool IsEnabled { get; set; }
 
-    /// <summary>Consecutive failed logins since the last successful one.</summary>
+    /// <summary>
+    /// Consecutive failed logins, wrong passwords and wrong second factors together, since the last complete one: a
+    /// right password whose second factor is still due forgets none.
+    /// </summary>
     public int FailedLoginCount { get; set; }
 
     /// <summary>When the last failed login happened, or <see langword="null"/>.</summary>
@@ -100,6 +103,9 @@ public sealed class AuthUser
 
     /// <summary>The subject of the account, as its <c>sub</c> claim carries it: the id in the <c>N</c> format.</summary>
     public string Subject => UserUniqueId.ToString("N");
+
+    /// <summary>The account as it is now, apart from this one: what a store in memory keeps and gives.</summary>
+    internal AuthUser Copy() => (AuthUser)MemberwiseClone();
 
     /// <summary>The account as an actor, for what the person does to their own account.</summary>
     public Actor AsActor() => Actor.Parse(Subject);

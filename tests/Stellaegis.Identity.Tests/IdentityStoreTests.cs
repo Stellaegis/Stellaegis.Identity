@@ -1,4 +1,5 @@
 using System.Data.Common;
+using Microsoft.Extensions.DependencyInjection;
 using Stellaegis.Primitives;
 using Stellaegis.Primitives.Data;
 
@@ -311,6 +312,81 @@ public abstract class IdentityStoreTests(IIdentityDatabaseFixture database) : ID
         Assert.Equal(_clock.Now.Add(lockout), later.BlockedUntil);
 
         Assert.Null(await Users.RecordFailedLoginAsync(Guid.NewGuid(), _clock.Now, 5, lockout, Ct));
+    }
+
+    [Fact]
+    public async Task A_login_recorded_forgets_the_failures_once_complete_and_replaces_only_the_hash_that_was_verified()
+    {
+        var user = NewUser();
+        await Users.CreateAsync(user, Ct);
+        await Users.RecordFailedLoginAsync(user.UserUniqueId, _clock.Now, 1, TimeSpan.FromMinutes(15), Ct);
+        async Task<AuthUser> ReadAsync() => (await Users.GetByUniqueIdAsync(user.UserUniqueId, Ct))!;
+
+        var locked = await ReadAsync();
+        Assert.False(await Users.RecordLoginAsync(locked, _clock.Now, completed: true, cancellationToken: Ct));
+        Assert.Equal(1, (await ReadAsync()).FailedLoginCount);
+
+        // The lockout over, a second factor is due: the login is written, the failures stay.
+        _clock.Advance(TimeSpan.FromMinutes(15));
+        Assert.True(await Users.RecordLoginAsync(locked, _clock.Now, completed: false, "remade", Ct));
+        var due = await ReadAsync();
+        Assert.Equal(_clock.Now, due.LastLogin);
+        Assert.Equal("remade", due.PasswordHash);
+        Assert.Equal(1, due.FailedLoginCount);
+        Assert.NotNull(due.FailedLoginLast);
+        Assert.NotNull(due.BlockedUntil);
+        Assert.Equal(user.ModifiedAt, due.ModifiedAt);
+
+        // Read before the hash was remade: two logins at once both hold, and the second remakes nothing.
+        Assert.True(await Users.RecordLoginAsync(locked, _clock.Now, completed: true, "remade twice", Ct));
+        var complete = await ReadAsync();
+        Assert.Equal("remade", complete.PasswordHash);
+        Assert.Equal(0, complete.FailedLoginCount);
+        Assert.Null(complete.FailedLoginLast);
+        Assert.Null(complete.BlockedUntil);
+
+        await Users.RenewSecurityStampAsync(user.UserUniqueId, SecurityStamps.New(), Ct);
+        Assert.False(await Users.RecordLoginAsync(complete, _clock.Now, completed: true, cancellationToken: Ct));
+        Assert.True(await Users.SoftDeleteAsync(user.UserUniqueId, Actor.Parse("admin"), Ct));
+        Assert.False(await Users.RecordLoginAsync(complete, _clock.Now, completed: true, cancellationToken: Ct));
+    }
+
+    [Theory]
+    [InlineData("blocked")]
+    [InlineData("password")]
+    [InlineData("locked out")]
+    public async Task What_changes_while_a_login_verifies_the_password_holds_and_refuses_the_login(string change)
+    {
+        using var host = new TestHost();   // the services around the login, in memory; the accounts are those of the engine
+        var hasher = host.Get<PasswordHasher>();
+        var user = NewUser();
+        user.PasswordHash = hasher.Hash("Correct-Horse-9");
+        await Users.CreateAsync(user, Ct);
+        var chosen = hasher.Hash("Another-Horse-10");
+        var login = ActivatorUtilities.CreateInstance<LoginService>(host.Services, InterruptedUserStore.Around(Users, async () =>
+        {
+            var current = (await Users.GetByUniqueIdAsync(user.UserUniqueId, Ct))!;
+            if (change == "locked out")
+            {
+                await Users.RecordFailedLoginAsync(user.UserUniqueId, host.Clock.Now, 1, TimeSpan.FromMinutes(15), Ct);
+                return;
+            }
+            current.IsEnabled = change != "blocked";
+            current.PasswordHash = change == "password" ? chosen : current.PasswordHash;
+            Assert.True(await Users.UpdateAsync(current, Ct));
+            Assert.True(await Users.RenewSecurityStampAsync(user.UserUniqueId, SecurityStamps.New(), Ct));
+        }));
+
+        var result = await login.AuthenticateAsync(user.Email, "Correct-Horse-9", cancellationToken: Ct);
+
+        Assert.Equal(LoginStep.Failed, result.Step);
+        Assert.Equal(IdentityErrors.InvalidCredentials, result.Error);
+        var after = (await Users.GetByUniqueIdAsync(user.UserUniqueId, Ct))!;
+        Assert.Equal(change != "blocked", after.IsEnabled);
+        Assert.Equal(change == "password" ? chosen : user.PasswordHash, after.PasswordHash);
+        Assert.Equal(change == "locked out" ? 1 : 0, after.FailedLoginCount);
+        Assert.Equal(change == "locked out", after.BlockedUntil is not null);
+        Assert.Null(after.LastLogin);
     }
 
     [Fact]

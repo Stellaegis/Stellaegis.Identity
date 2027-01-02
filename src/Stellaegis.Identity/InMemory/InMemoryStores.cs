@@ -16,20 +16,23 @@ public sealed class InMemoryIdentityData
     internal ConcurrentDictionary<Guid, LoginCode> LoginCodes { get; } = new();
 }
 
+// As a database does, it gives copies and keeps copies: an account read does not follow what is written after, and changing
+// it writes nothing.
 internal sealed class InMemoryAuthUserStore(InMemoryIdentityData data) : IAuthUserStore, IAccountSearchStore
 {
-    private readonly Lock _failures = new();
+    // One write at a time, on the account as it is.
+    private readonly Lock _writing = new();
 
     public Task<AuthUser?> GetByUniqueIdAsync(Guid userUniqueId, CancellationToken cancellationToken = default)
-        => Task.FromResult(data.Users.TryGetValue(userUniqueId, out var user) && !user.IsDeleted ? user : null);
+        => Task.FromResult(data.Users.TryGetValue(userUniqueId, out var user) && !user.IsDeleted ? user.Copy() : null);
 
     public Task<AuthUser?> GetByEmailAsync(string email, CancellationToken cancellationToken = default)
-        => Task.FromResult(data.Users.Values.FirstOrDefault(user => !user.IsDeleted && string.Equals(user.Email, email, StringComparison.Ordinal)));
+        => Task.FromResult(data.Users.Values.FirstOrDefault(user => !user.IsDeleted && string.Equals(user.Email, email, StringComparison.Ordinal))?.Copy());
 
     public Task<IReadOnlyList<AuthUser>> ListByUniqueIdsAsync(IReadOnlyCollection<Guid> userUniqueIds, CancellationToken cancellationToken = default)
     {
         var wanted = userUniqueIds as IReadOnlySet<Guid> ?? userUniqueIds.ToHashSet();
-        return Task.FromResult<IReadOnlyList<AuthUser>>(data.Users.Values.Where(user => !user.IsDeleted && wanted.Contains(user.UserUniqueId)).ToList());
+        return Task.FromResult<IReadOnlyList<AuthUser>>(data.Users.Values.Where(user => !user.IsDeleted && wanted.Contains(user.UserUniqueId)).Select(user => user.Copy()).ToList());
     }
 
     public Task<IReadOnlyList<AuthUser>> ListAsync(int skip, int take, bool includeDeleted = false, CancellationToken cancellationToken = default)
@@ -37,6 +40,7 @@ internal sealed class InMemoryAuthUserStore(InMemoryIdentityData data) : IAuthUs
             .Where(user => includeDeleted || !user.IsDeleted)
             .OrderBy(user => user.Email, StringComparer.Ordinal)
             .Skip(skip).Take(take)
+            .Select(user => user.Copy())
             .ToList());
 
     public Task<IReadOnlyList<AuthUser>> ListByEmailAsync(string? afterEmail, int limit, CancellationToken cancellationToken = default)
@@ -44,6 +48,7 @@ internal sealed class InMemoryAuthUserStore(InMemoryIdentityData data) : IAuthUs
             .Where(user => !user.IsDeleted && (afterEmail is null || string.CompareOrdinal(user.Email, afterEmail) > 0))
             .OrderBy(user => user.Email, StringComparer.Ordinal)
             .Take(limit)
+            .Select(user => user.Copy())
             .ToList());
 
     public Task<IReadOnlyList<AccountMatch>> SearchAsync(IReadOnlyList<string> prefixes, AccountMatchCursor? after, int limit, CancellationToken cancellationToken = default)
@@ -53,7 +58,7 @@ internal sealed class InMemoryAuthUserStore(InMemoryIdentityData data) : IAuthUs
         {
             var terms = AccountSearchTerms.Of(user.Email, user.DisplayName);
             if (prefixes.All(prefix => terms.Any(term => term.StartsWith(prefix, StringComparison.Ordinal))))
-                matches.Add(new AccountMatch(terms.Where(term => term.StartsWith(prefixes[0], StringComparison.Ordinal)).Min(StringComparer.Ordinal)!, user));
+                matches.Add(new AccountMatch(terms.Where(term => term.StartsWith(prefixes[0], StringComparison.Ordinal)).Min(StringComparer.Ordinal)!, user.Copy()));
         }
         return Task.FromResult<IReadOnlyList<AccountMatch>>(matches
             .Where(match => after is null || string.CompareOrdinal(match.Term, after.Term) is var order && (order > 0 || (order == 0 && match.Account.UserUniqueId.CompareTo(after.UserUniqueId) > 0)))
@@ -63,7 +68,7 @@ internal sealed class InMemoryAuthUserStore(InMemoryIdentityData data) : IAuthUs
     }
 
     public Task<IReadOnlyList<AuthUser>> ListBlockedAsync(CancellationToken cancellationToken = default)
-        => Task.FromResult<IReadOnlyList<AuthUser>>(data.Users.Values.Where(user => user.IsBlockedAtDoor).ToList());
+        => Task.FromResult<IReadOnlyList<AuthUser>>(data.Users.Values.Where(user => user.IsBlockedAtDoor).Select(user => user.Copy()).ToList());
 
     public Task<int> CountAsync(bool includeDeleted = false, CancellationToken cancellationToken = default)
         => Task.FromResult(data.Users.Values.Count(user => includeDeleted || !user.IsDeleted));
@@ -71,53 +76,81 @@ internal sealed class InMemoryAuthUserStore(InMemoryIdentityData data) : IAuthUs
     public Task CreateAsync(AuthUser user, CancellationToken cancellationToken = default)
     {
         Guard.NotEmpty(user.UserUniqueId);
-        if (!data.Users.TryAdd(user.UserUniqueId, user))
+        if (!data.Users.TryAdd(user.UserUniqueId, user.Copy()))
             throw new InvalidOperationException($"An account with the id {user.UserUniqueId:N} exists already.");
         return Task.CompletedTask;
     }
 
     public Task<bool> UpdateAsync(AuthUser user, CancellationToken cancellationToken = default)
-    {
-        if (!data.Users.TryGetValue(user.UserUniqueId, out var existing) || existing.IsDeleted)
-            return Task.FromResult(false);
-        user.SecurityStamp = existing.SecurityStamp;   // never written by an update
-        data.Users[user.UserUniqueId] = user;
-        return Task.FromResult(true);
-    }
+        => Task.FromResult(Write(user.UserUniqueId, existing =>
+        {
+            var updated = user.Copy();
+            updated.SecurityStamp = existing.SecurityStamp;   // never written by an update
+            return updated;
+        }) is not null);
 
     public Task<bool> RenewSecurityStampAsync(Guid userUniqueId, string securityStamp, CancellationToken cancellationToken = default)
     {
         Guard.NotWhiteSpace(securityStamp);
-        if (!data.Users.TryGetValue(userUniqueId, out var existing) || existing.IsDeleted)
-            return Task.FromResult(false);
-        existing.SecurityStamp = securityStamp;
-        return Task.FromResult(true);
+        return Task.FromResult(Write(userUniqueId, account =>
+        {
+            account.SecurityStamp = securityStamp;
+            return account;
+        }) is not null);
     }
 
-    public Task<FailedLogin?> RecordFailedLoginAsync(Guid userUniqueId, DateTimeOffset now, int maxAttempts, TimeSpan lockoutDuration, CancellationToken cancellationToken = default)
-    {
-        lock (_failures)
+    public Task<bool> RecordLoginAsync(AuthUser user, DateTimeOffset now, bool completed, string? rehashed = null, CancellationToken cancellationToken = default)
+        => Task.FromResult(Write(user.UserUniqueId, account =>
         {
-            if (!data.Users.TryGetValue(userUniqueId, out var user) || user.IsDeleted)
-                return Task.FromResult<FailedLogin?>(null);
-            user.FailedLoginCount++;
-            user.FailedLoginLast = now;
-            if (user.FailedLoginCount >= maxAttempts)
-                user.BlockedUntil = now.Add(lockoutDuration);
-            return Task.FromResult<FailedLogin?>(new FailedLogin(user.FailedLoginCount, user.BlockedUntil));
-        }
-    }
+            if (!account.IsEnabled || !account.IsActivated || account.BlockedUntil > now || !string.Equals(account.SecurityStamp, user.SecurityStamp, StringComparison.Ordinal))
+                return null;
+            account.LastLogin = now;
+            if (rehashed is not null && string.Equals(account.PasswordHash, user.PasswordHash, StringComparison.Ordinal))
+                account.PasswordHash = rehashed;
+            if (completed)
+            {
+                account.FailedLoginCount = 0;
+                account.FailedLoginLast = null;
+                account.BlockedUntil = null;
+            }
+            return account;
+        }) is not null);
+
+    public Task<FailedLogin?> RecordFailedLoginAsync(Guid userUniqueId, DateTimeOffset now, int maxAttempts, TimeSpan lockoutDuration, CancellationToken cancellationToken = default)
+        => Task.FromResult(Write(userUniqueId, account =>
+        {
+            account.FailedLoginCount++;
+            account.FailedLoginLast = now;
+            if (account.FailedLoginCount >= maxAttempts)
+                account.BlockedUntil = now.Add(lockoutDuration);
+            return account;
+        }) is { } failed ? new FailedLogin(failed.FailedLoginCount, failed.BlockedUntil) : null);
 
     public Task<bool> SoftDeleteAsync(Guid userUniqueId, Actor deletedBy, CancellationToken cancellationToken = default)
     {
-        if (!data.Users.TryGetValue(userUniqueId, out var user) || user.IsDeleted)
-            return Task.FromResult(false);
-        user.IsDeleted = true;
-        user.DeletedAt = DateTimeOffset.UtcNow;
-        user.DeletedBy = deletedBy;
-        user.Email = $"deleted:{userUniqueId:N}";
-        data.Avatars.TryRemove(userUniqueId, out _);
-        return Task.FromResult(true);
+        var deleted = Write(userUniqueId, account =>
+        {
+            account.IsDeleted = true;
+            account.DeletedAt = DateTimeOffset.UtcNow;
+            account.DeletedBy = deletedBy;
+            account.Email = $"deleted:{userUniqueId:N}";
+            return account;
+        }) is not null;
+        if (deleted)
+            data.Avatars.TryRemove(userUniqueId, out _);
+        return Task.FromResult(deleted);
+    }
+
+    // What write makes of a copy of the account, kept in its place; null when there is no such account, it is deleted, or
+    // write refuses.
+    private AuthUser? Write(Guid userUniqueId, Func<AuthUser, AuthUser?> write)
+    {
+        lock (_writing)
+        {
+            if (!data.Users.TryGetValue(userUniqueId, out var existing) || existing.IsDeleted || write(existing.Copy()) is not { } written)
+                return null;
+            return data.Users[userUniqueId] = written;
+        }
     }
 }
 
