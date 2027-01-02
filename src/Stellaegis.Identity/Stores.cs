@@ -24,8 +24,12 @@ public interface IAuthUserStore
     /// <summary>Creates the account, whose id the caller has set.</summary>
     Task CreateAsync(AuthUser user, CancellationToken cancellationToken = default);
 
-    /// <summary>Writes the account back. <see langword="false"/> when no account with that id exists, or it is deleted.</summary>
-    Task<bool> UpdateAsync(AuthUser user, CancellationToken cancellationToken = default);
+    /// <summary>
+    /// Writes what <paramref name="change"/> sets, and nothing else, in one write on the account as it is: two gestures
+    /// at once both hold. <see langword="false"/>, and nothing written, when no account with that id exists, it is
+    /// deleted, or <see cref="AccountChange.ConfirmedPasswordHash"/> no longer holds.
+    /// </summary>
+    Task<bool> UpdateAsync(Guid userUniqueId, AccountChange change, CancellationToken cancellationToken = default);
 
     /// <summary>
     /// Replaces the security stamp of the account, which <see cref="UpdateAsync"/> never writes: its sessions signed

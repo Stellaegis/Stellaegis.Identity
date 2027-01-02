@@ -81,7 +81,7 @@ public sealed class AuthUser
     /// <summary>
     /// The security stamp (<see cref="SecurityStamps"/>), a fresh one for an account being created. Written by
     /// <see cref="IAuthUserStore.CreateAsync"/> and <see cref="IAuthUserStore.RenewSecurityStampAsync"/> only, never by
-    /// an update: an update written from an account read a moment before would bring an old stamp back.
+    /// an update.
     /// </summary>
     public string SecurityStamp { get; set; } = SecurityStamps.New();
 

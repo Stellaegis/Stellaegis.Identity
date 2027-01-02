@@ -243,44 +243,66 @@ internal sealed class UserRepository(SqlConnection connection, Func<SqlTransacti
         return await command.ExecuteNonQueryAsync(cancellationToken).ConfigureAwait(false) > 0;
     }
 
-    /// <summary>Whether the e-mail or the display name changed, or <see langword="null"/> when there is no such account.</summary>
-    public async Task<bool?> UpdateAsync(AuthUser user, CancellationToken cancellationToken)
+    /// <summary>
+    /// The e-mail and the display name the account has after <paramref name="change"/>, or <see langword="null"/> when
+    /// nothing was written.
+    /// </summary>
+    public async Task<(string Email, string DisplayName)?> UpdateAsync(Guid userUniqueId, AccountChange change, CancellationToken cancellationToken)
     {
-        await using var command = new SqlCommand(
-            """
+        await using var command = new SqlCommand("", connection, transaction());
+        List<string> sets = ["modified_at = @at", "modified_by = @by"];
+        command.Parameters.Add("@userUniqueId", SqlDbType.UniqueIdentifier).Value = userUniqueId;
+        command.Parameters.Add("@at", SqlDbType.DateTimeOffset).Value = change.At;
+        command.Parameters.Add("@by", SqlDbType.NVarChar, Sizes.Text).Value = change.By.Value;
+        void SetText(string column, string? value)
+        {
+            sets.Add($"{column} = @{column}");
+            command.Parameters.Add($"@{column}", SqlDbType.NVarChar, Sizes.Text).Value = (object?)value ?? DBNull.Value;
+        }
+        void SetFlag(string column, bool value)
+        {
+            sets.Add($"{column} = @{column}");
+            command.Parameters.Add($"@{column}", SqlDbType.Bit).Value = value;
+        }
+
+        if (change.Email is { } email)
+        {
+            SetText("email", email.Address);
+            SetFlag("email_verified", email.Verified);
+        }
+        else if (change.ProvenEmail is { } proven)
+        {
+            sets.Add("email_verified = case when email = @proven then cast(1 as bit) else email_verified end");
+            command.Parameters.Add("@proven", SqlDbType.NVarChar, Sizes.Text).Value = proven;
+        }
+        if (change.DisplayName is { } displayName)
+            SetText("display_name", displayName);
+        if (change.Preferences is { } preferences)
+        {
+            SetText("locale", preferences.Locale);
+            SetText("time_zone", preferences.TimeZone);
+        }
+        if (change.Password is { } password)
+            SetText("password_hash", password.Hash);
+        if (change.IsEnabled is { } enabled)
+            SetFlag("is_enabled", enabled);
+        if (change.ForgetFailedLogins)
+            sets.Add("failed_login_count = 0, failed_login_last = null, blocked_until = null");
+        var condition = "";
+        if (change.ConfirmedPasswordHash is { } confirmed)
+        {
+            condition = "and password_hash = @confirmed and is_enabled = 1 and (blocked_until is null or blocked_until <= @at)";
+            command.Parameters.Add("@confirmed", SqlDbType.NVarChar, Sizes.Text).Value = confirmed;
+        }
+        command.CommandText =
+            $"""
             update ident.users
-            set email = @Email,
-                display_name = @DisplayName,
-                password_hash = @PasswordHash,
-                is_enabled = @IsEnabled,
-                email_verified = @EmailVerified,
-                locale = @Locale,
-                time_zone = @TimeZone,
-                failed_login_count = @FailedLoginCount,
-                failed_login_last = @FailedLoginLast,
-                blocked_until = @BlockedUntil,
-                modified_at = @ModifiedAt,
-                modified_by = @ModifiedBy,
-                last_login = @LastLogin
-            output cast(case when inserted.email = deleted.email and inserted.display_name = deleted.display_name then 0 else 1 end as bit)
-            where user_unique_id = @UserUniqueId and is_deleted = 0
-            """,
-            connection, transaction());
-        command.Parameters.Add("@UserUniqueId", SqlDbType.UniqueIdentifier).Value = user.UserUniqueId;
-        command.Parameters.Add("@Email", SqlDbType.NVarChar, Sizes.Text).Value = user.Email;
-        command.Parameters.Add("@DisplayName", SqlDbType.NVarChar, Sizes.Text).Value = user.DisplayName;
-        command.Parameters.Add("@PasswordHash", SqlDbType.NVarChar, Sizes.Text).Value = (object?)user.PasswordHash ?? DBNull.Value;
-        command.Parameters.Add("@IsEnabled", SqlDbType.Bit).Value = user.IsEnabled;
-        command.Parameters.Add("@EmailVerified", SqlDbType.Bit).Value = user.EmailVerified;
-        command.Parameters.Add("@Locale", SqlDbType.NVarChar, Sizes.Text).Value = (object?)user.Locale ?? DBNull.Value;
-        command.Parameters.Add("@TimeZone", SqlDbType.NVarChar, Sizes.Text).Value = (object?)user.TimeZone ?? DBNull.Value;
-        command.Parameters.Add("@FailedLoginCount", SqlDbType.Int).Value = user.FailedLoginCount;
-        command.Parameters.Add("@FailedLoginLast", SqlDbType.DateTimeOffset).Value = (object?)user.FailedLoginLast ?? DBNull.Value;
-        command.Parameters.Add("@BlockedUntil", SqlDbType.DateTimeOffset).Value = (object?)user.BlockedUntil ?? DBNull.Value;
-        command.Parameters.Add("@ModifiedAt", SqlDbType.DateTimeOffset).Value = user.ModifiedAt;
-        command.Parameters.Add("@ModifiedBy", SqlDbType.NVarChar, Sizes.Text).Value = user.ModifiedBy.Value;
-        command.Parameters.Add("@LastLogin", SqlDbType.DateTimeOffset).Value = (object?)user.LastLogin ?? DBNull.Value;
-        return (bool?)await command.ExecuteScalarAsync(cancellationToken).ConfigureAwait(false);
+            set {string.Join(", ", sets)}
+            output inserted.email, inserted.display_name
+            where user_unique_id = @userUniqueId and is_deleted = 0 {condition}
+            """;
+        await using var reader = await command.ExecuteReaderAsync(cancellationToken).ConfigureAwait(false);
+        return await reader.ReadAsync(cancellationToken).ConfigureAwait(false) ? (reader.GetString("email"), reader.GetString("display_name")) : null;
     }
 
     // One statement, on the row as it is. The stamp tells whether the account is still the one whose password was verified: it

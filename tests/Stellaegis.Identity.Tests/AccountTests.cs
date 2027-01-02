@@ -37,6 +37,21 @@ public sealed class AccountTests
     }
 
     [Fact]
+    public async Task A_link_sent_to_a_former_address_proves_nothing_of_the_one_the_account_has_since()
+    {
+        using var host = new TestHost();
+        var id = await host.CreateUserAsync();
+        var token = (await host.Get<PasswordResetService>().RequestResetAsync("jane@acme.test"))!;
+        Assert.True((await host.Get<AccountAdministrationService>().ChangeEmailAsync(id, "jnae@acme.test", Actor.Parse("admin"))).IsSuccess);
+
+        Assert.True((await host.Get<PasswordResetService>().ResetPasswordAsync(token, "New-Horse-10")).IsSuccess);
+
+        var user = (await host.Get<IAuthUserStore>().GetByUniqueIdAsync(id))!;
+        Assert.Equal("jnae@acme.test", user.Email);
+        Assert.False(user.EmailVerified);
+    }
+
+    [Fact]
     public async Task A_change_of_email_waits_for_the_approval_of_the_previous_address_and_an_administrator_is_the_way_out()
     {
         using var host = new TestHost();   // the posture unless set

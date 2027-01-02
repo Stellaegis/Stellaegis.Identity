@@ -36,13 +36,17 @@ public sealed class AccountService(
 
         var user = confirmed.Value;
         var now = clock.GetUtcNow();
-        user.PasswordHash = hasher.Hash(newPassword);
-        user.FailedLoginCount = 0;
-        user.FailedLoginLast = null;
-        user.BlockedUntil = null;
-        user.ModifiedAt = now;
-        user.ModifiedBy = user.AsActor();
-        await users.UpdateAsync(user, cancellationToken);
+        var change = new AccountChange(user.AsActor(), now)
+        {
+            Password = new AccountPassword(hasher.Hash(newPassword)),
+            ForgetFailedLogins = true,
+            ConfirmedPasswordHash = user.PasswordHash,
+        };
+        if (!await users.UpdateAsync(userUniqueId, change, cancellationToken))
+        {
+            logger.LogWarning("Password of {UserUniqueId} not changed: the account changed while its current one was verified", userUniqueId);
+            return Result.Failure(IdentityErrors.InvalidCurrentPassword);
+        }
         await SecurityStamps.RenewAsync(users, events, clock, userUniqueId, UserSecurityStampRenewedEvent.PasswordReason, cancellationToken);
         await events.PublishAsync(new UserPasswordChangedEvent { OccurredAt = now, UserUniqueId = userUniqueId, Reason = UserPasswordChangedEvent.ChangedReason }, cancellationToken);
         logger.LogInformation("Password of {UserUniqueId} changed", userUniqueId);
@@ -104,11 +108,8 @@ public sealed class AccountService(
         // Issued before the change, so that the token keeps the address to restore; kept beside the earlier ones, so
         // that a second change does not kill the link of the first — the earliest link restores the earliest address.
         var revert = await tokens.IssueAsync(user, AccountTokenPurpose.EmailRevert, TokenDelivery.Email, user.AsActor(), now, options.Value.EmailChange.RevertLifetime, null, cancellationToken, keepOutstanding: true);
-        user.Email = normalized;
-        user.EmailVerified = true;
-        user.ModifiedAt = now;
-        user.ModifiedBy = user.AsActor();
-        await users.UpdateAsync(user, cancellationToken);
+        if (!await users.UpdateAsync(userUniqueId, new AccountChange(user.AsActor(), now) { Email = new AccountEmail(normalized, Verified: true) }, cancellationToken))
+            return Result.Failure<EmailChanged>(IdentityErrors.AccountNotFound);
         await SecurityStamps.RenewAsync(users, events, clock, user.UserUniqueId, UserSecurityStampRenewedEvent.EmailReason, cancellationToken);
         await emailVerification.CleanupAsync(normalized, EmailVerificationPurpose.EmailChange, cancellationToken);
         logger.LogInformation("E-mail of {UserUniqueId} changed", userUniqueId);
@@ -148,15 +149,12 @@ public sealed class AccountService(
         if (!await tokens.TryConsumeAsync(stored.TokenHash, now, cancellationToken))
             return Result.Failure<EmailChangeApproved>(IdentityErrors.InvalidApprovalToken);
 
-        var previous = user.Email;
-        user.Email = stored.Email;
-        user.EmailVerified = true;   // proven by the code of the request
-        user.ModifiedAt = now;
-        user.ModifiedBy = user.AsActor();
-        await users.UpdateAsync(user, cancellationToken);
+        // Proven by the code of the request.
+        if (!await users.UpdateAsync(user.UserUniqueId, new AccountChange(user.AsActor(), now) { Email = new AccountEmail(stored.Email, Verified: true) }, cancellationToken))
+            return Result.Failure<EmailChangeApproved>(IdentityErrors.InvalidApprovalToken);
         await SecurityStamps.RenewAsync(users, events, clock, user.UserUniqueId, UserSecurityStampRenewedEvent.EmailReason, cancellationToken);
         logger.LogInformation("E-mail of {UserUniqueId} changed, approved by its previous address", user.UserUniqueId);
-        return Result.Success(new EmailChangeApproved(previous, user.Email));
+        return Result.Success(new EmailChangeApproved(user.Email, stored.Email));
     }
 
     /// <summary>
@@ -193,15 +191,15 @@ public sealed class AccountService(
         if (!await tokens.TryConsumeAsync(stored.TokenHash, now, cancellationToken))
             return Result.Failure<EmailReverted>(IdentityErrors.InvalidRevertToken);
 
-        user.Email = stored.Email;
-        user.EmailVerified = true;   // the link reached it
-        user.PasswordHash = null;
-        user.FailedLoginCount = 0;
-        user.FailedLoginLast = null;
-        user.BlockedUntil = null;
-        user.ModifiedAt = now;
-        user.ModifiedBy = user.AsActor();
-        await users.UpdateAsync(user, cancellationToken);
+        var change = new AccountChange(user.AsActor(), now)
+        {
+            Email = new AccountEmail(stored.Email, Verified: true),   // the link reached it
+            Password = new AccountPassword(null),
+            ForgetFailedLogins = true,
+        };
+        if (!await users.UpdateAsync(user.UserUniqueId, change, cancellationToken))
+            return Result.Failure<EmailReverted>(IdentityErrors.InvalidRevertToken);
+        user.Email = stored.Email;   // the token issued below is for the address restored
         await SecurityStamps.RenewAsync(users, events, clock, user.UserUniqueId, UserSecurityStampRenewedEvent.PasswordReason, cancellationToken);
         await tokens.RevokeOutstandingAsync(user.UserUniqueId, AccountTokenPurpose.EmailRevert, now, cancellationToken);
         if (await mfa.GetAsync(user.UserUniqueId, cancellationToken) is { IsEnabled: true, EnabledAt: { } enabledAt } && enabledAt >= stored.CreatedAt)
@@ -278,10 +276,8 @@ public sealed class AccountService(
         var verified = await emailVerification.VerifyCodeAsync(user.Email, EmailVerificationPurpose.CurrentEmail, userUniqueId, code, cancellationToken);
         if (verified.IsFailure)
             return verified;
-        user.EmailVerified = true;
-        user.ModifiedAt = clock.GetUtcNow();
-        user.ModifiedBy = user.AsActor();
-        await users.UpdateAsync(user, cancellationToken);
+        if (!await users.UpdateAsync(userUniqueId, new AccountChange(user.AsActor(), clock.GetUtcNow()) { ProvenEmail = user.Email }, cancellationToken))
+            return Result.Failure(IdentityErrors.AccountNotFound);
         await emailVerification.CleanupAsync(user.Email, EmailVerificationPurpose.CurrentEmail, cancellationToken);
         logger.LogInformation("E-mail of {UserUniqueId} verified", userUniqueId);
         return Result.Success();

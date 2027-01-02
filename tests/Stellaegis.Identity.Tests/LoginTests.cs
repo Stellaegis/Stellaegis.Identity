@@ -36,10 +36,9 @@ public sealed class LoginTests
         using var host = new TestHost();
         var id = await host.CreateUserAsync();
         var users = host.Get<IAuthUserStore>();
-        var user = (await users.GetByUniqueIdAsync(id))!;
         var former = new PasswordHasher(Microsoft.Extensions.Options.Options.Create(new IdentityOptions { PasswordHasher = { Pepper = TestHost.Pepper, Iterations = 1500 } }));
-        user.PasswordHash = former.Hash("Correct-Horse-9");
-        await users.UpdateAsync(user);
+        await users.UpdateAsync(id, new AccountChange(Actor.Parse("admin"), host.Clock.Now) { Password = new AccountPassword(former.Hash("Correct-Horse-9")) });
+        var user = (await users.GetByUniqueIdAsync(id))!;
         Assert.StartsWith("pbkdf2_sha256$1500$", user.PasswordHash);
         Assert.True(host.Get<PasswordHasher>().NeedsRehash(user.PasswordHash));
 
@@ -295,9 +294,7 @@ public sealed class LoginTests
         Assert.NotNull(await login.RenewPrincipalAsync(session));
 
         var users = host.Get<IAuthUserStore>();
-        var user = (await users.GetByUniqueIdAsync(id))!;
-        user.PasswordHash = null;
-        await users.UpdateAsync(user);
+        await users.UpdateAsync(id, new AccountChange(Actor.Parse("admin"), host.Clock.Now) { Password = new AccountPassword(null) });
 
         Assert.Null(await login.RenewPrincipalAsync(session));
         Assert.Null(await login.CreatePrincipalAsync(id, AuthenticationMethods.PasswordAndCode));

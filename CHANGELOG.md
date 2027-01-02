@@ -15,6 +15,11 @@ adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 - **A login no longer undoes what changed while it verified the password.** It wrote the whole account back as it had read it:
   a block, a lockout or a new password set in between was lost. It now writes what a login changes, on the account as it is,
   and is refused when the account was blocked, locked out or given another password meanwhile.
+- **Nor does any other gesture.** A profile saved, a password changed or reset, an e-mail changed, an activation: each writes
+  its own columns only, so that a block set at the same moment holds. A password changed from a session is refused when the
+  account was blocked, locked out or given another password while the current one was verified.
+- **A link proves the address it was sent to, and no other.** A reset or activation link sent to the former address of an
+  account, used after an administrator changed it, marked the new address as proven.
 
 ### Added
 
@@ -22,8 +27,10 @@ adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
 ### Changed
 
-- **The accounts in memory are copies**, as those of a database: changing an `AuthUser` that was read writes nothing until it
-  is given back to the store.
+- **`IAuthUserStore.UpdateAsync` takes an `AccountChange`**, what one gesture changes, in place of a whole `AuthUser`.
+  Breaking for a store written outside the package, and for a host that calls it:
+  `users.UpdateAsync(id, new AccountChange(actor, now) { IsEnabled = false })`.
+- **The accounts in memory are copies**, as those of a database: changing an `AuthUser` that was read writes nothing.
 
 ## [9.5.0] — 2027-01-01
 

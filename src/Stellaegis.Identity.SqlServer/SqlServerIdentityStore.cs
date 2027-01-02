@@ -122,17 +122,17 @@ internal sealed class SqlServerIdentityStore
         await uow.CommitAsync(cancellationToken).ConfigureAwait(false);
     }
 
-    async Task<bool> IAuthUserStore.UpdateAsync(AuthUser user, CancellationToken cancellationToken)
+    async Task<bool> IAuthUserStore.UpdateAsync(Guid userUniqueId, AccountChange change, CancellationToken cancellationToken)
     {
-        Guard.NotNull(user);
+        Guard.NotNull(change);
         await using var uow = await _units.OpenAndBeginAsync(cancellationToken).ConfigureAwait(false);
-        if (await uow.Repo<UserRepository>().UpdateAsync(user, cancellationToken).ConfigureAwait(false) is not { } renamed)
+        if (await uow.Repo<UserRepository>().UpdateAsync(userUniqueId, change, cancellationToken).ConfigureAwait(false) is not { } updated)
             return false;
-        // Every login writes the account: its words are replaced only when what they come from changed.
-        if (renamed)
+        // Made of what the row has now: a change of one of the two may follow a change of the other.
+        if (change.Email is not null || change.DisplayName is not null)
         {
-            await uow.Repo<UserRepository>().DeleteTermsAsync(user.UserUniqueId, cancellationToken).ConfigureAwait(false);
-            await uow.Repo<UserRepository>().InsertTermsAsync(user.UserUniqueId, AccountSearchTerms.Of(user.Email, user.DisplayName), cancellationToken).ConfigureAwait(false);
+            await uow.Repo<UserRepository>().DeleteTermsAsync(userUniqueId, cancellationToken).ConfigureAwait(false);
+            await uow.Repo<UserRepository>().InsertTermsAsync(userUniqueId, AccountSearchTerms.Of(updated.Email, updated.DisplayName), cancellationToken).ConfigureAwait(false);
         }
         await uow.CommitAsync(cancellationToken).ConfigureAwait(false);
         return true;

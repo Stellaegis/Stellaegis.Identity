@@ -168,11 +168,8 @@ public sealed class AccountAdministrationService(
             return Result.Failure(IdentityErrors.EmailTaken);
 
         var now = clock.GetUtcNow();
-        user.Email = normalized;
-        user.EmailVerified = false;
-        user.ModifiedAt = now;
-        user.ModifiedBy = actor;
-        await users.UpdateAsync(user, cancellationToken);
+        if (!await users.UpdateAsync(userUniqueId, new AccountChange(actor, now) { Email = new AccountEmail(normalized, Verified: false) }, cancellationToken))
+            return Result.Failure(IdentityErrors.AccountNotFound);
         await SecurityStamps.RenewAsync(users, events, clock, userUniqueId, UserSecurityStampRenewedEvent.EmailReason, cancellationToken);
         await tokens.RevokeOutstandingAsync(userUniqueId, AccountTokenPurpose.EmailChangeApproval, now, cancellationToken);
         logger.LogInformation("E-mail of {UserUniqueId} changed by {Actor}, not proven", userUniqueId, actor);
@@ -189,10 +186,8 @@ public sealed class AccountAdministrationService(
         if (user.IsEnabled)
         {
             var now = clock.GetUtcNow();
-            user.IsEnabled = false;
-            user.ModifiedAt = now;
-            user.ModifiedBy = actor;
-            await users.UpdateAsync(user, cancellationToken);
+            if (!await users.UpdateAsync(userUniqueId, new AccountChange(actor, now) { IsEnabled = false }, cancellationToken))
+                return Result.Failure(IdentityErrors.AccountNotFound);
             await SecurityStamps.RenewAsync(users, events, clock, userUniqueId, UserSecurityStampRenewedEvent.BlockedReason, cancellationToken);
             await events.PublishAsync(new UserBlockedEvent { OccurredAt = now, UserUniqueId = userUniqueId, Reason = DisabledReason }, cancellationToken);
             logger.LogInformation("Account {UserUniqueId} blocked by {Actor}", userUniqueId, actor);
@@ -210,10 +205,8 @@ public sealed class AccountAdministrationService(
         if (!user.IsEnabled)
         {
             var now = clock.GetUtcNow();
-            user.IsEnabled = true;
-            user.ModifiedAt = now;
-            user.ModifiedBy = actor;
-            await users.UpdateAsync(user, cancellationToken);
+            if (!await users.UpdateAsync(userUniqueId, new AccountChange(actor, now) { IsEnabled = true }, cancellationToken))
+                return Result.Failure(IdentityErrors.AccountNotFound);
             await events.PublishAsync(new UserUnblockedEvent { OccurredAt = now, UserUniqueId = userUniqueId }, cancellationToken);
             logger.LogInformation("Account {UserUniqueId} unblocked by {Actor}", userUniqueId, actor);
         }
@@ -235,15 +228,8 @@ public sealed class AccountAdministrationService(
     public async Task<Result> ResetFailedLoginsAsync(Guid userUniqueId, Actor actor, CancellationToken cancellationToken = default)
     {
         Guard.NotNull(actor);
-        var user = await users.GetByUniqueIdAsync(userUniqueId, cancellationToken);
-        if (user is null)
+        if (!await users.UpdateAsync(userUniqueId, new AccountChange(actor, clock.GetUtcNow()) { ForgetFailedLogins = true }, cancellationToken))
             return Result.Failure(IdentityErrors.AccountNotFound);
-        user.FailedLoginCount = 0;
-        user.FailedLoginLast = null;
-        user.BlockedUntil = null;
-        user.ModifiedAt = clock.GetUtcNow();
-        user.ModifiedBy = actor;
-        await users.UpdateAsync(user, cancellationToken);
         logger.LogInformation("Failed logins of {UserUniqueId} reset by {Actor}", userUniqueId, actor);
         return Result.Success();
     }

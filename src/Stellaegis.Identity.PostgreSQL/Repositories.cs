@@ -216,49 +216,66 @@ internal sealed class UserRepository(NpgsqlConnection connection, Func<NpgsqlTra
         return await command.ExecuteNonQueryAsync(cancellationToken).ConfigureAwait(false) > 0;
     }
 
-    /// <summary>Whether the e-mail or the display name changed, or <see langword="null"/> when there is no such account.</summary>
-    public async Task<bool?> UpdateAsync(AuthUser user, CancellationToken cancellationToken)
+    /// <summary>
+    /// The e-mail and the display name the account has after <paramref name="change"/>, or <see langword="null"/> when
+    /// nothing was written.
+    /// </summary>
+    public async Task<(string Email, string DisplayName)?> UpdateAsync(Guid userUniqueId, AccountChange change, CancellationToken cancellationToken)
     {
-        await using var command = new NpgsqlCommand(
-            """
-            with previous as (
-              select user_unique_id, email, display_name from ident.users
-              where user_unique_id = @UserUniqueId and is_deleted = false
-              for update)
-            update ident.users u
-            set email = @Email,
-                display_name = @DisplayName,
-                password_hash = @PasswordHash,
-                is_enabled = @IsEnabled,
-                email_verified = @EmailVerified,
-                locale = @Locale,
-                time_zone = @TimeZone,
-                failed_login_count = @FailedLoginCount,
-                failed_login_last = @FailedLoginLast,
-                blocked_until = @BlockedUntil,
-                modified_at = @ModifiedAt,
-                modified_by = @ModifiedBy,
-                last_login = @LastLogin
-            from previous
-            where u.user_unique_id = previous.user_unique_id
-            returning u.email <> previous.email or u.display_name <> previous.display_name
-            """,
-            connection, transaction());
-        command.Parameters.Add("UserUniqueId", NpgsqlDbType.Uuid).Value = user.UserUniqueId;
-        command.Parameters.Add("Email", NpgsqlDbType.Text).Value = user.Email;
-        command.Parameters.Add("DisplayName", NpgsqlDbType.Text).Value = user.DisplayName;
-        command.Parameters.Add("PasswordHash", NpgsqlDbType.Text).Value = (object?)user.PasswordHash ?? DBNull.Value;
-        command.Parameters.Add("IsEnabled", NpgsqlDbType.Boolean).Value = user.IsEnabled;
-        command.Parameters.Add("EmailVerified", NpgsqlDbType.Boolean).Value = user.EmailVerified;
-        command.Parameters.Add("Locale", NpgsqlDbType.Text).Value = (object?)user.Locale ?? DBNull.Value;
-        command.Parameters.Add("TimeZone", NpgsqlDbType.Text).Value = (object?)user.TimeZone ?? DBNull.Value;
-        command.Parameters.Add("FailedLoginCount", NpgsqlDbType.Integer).Value = user.FailedLoginCount;
-        command.Parameters.Add("FailedLoginLast", NpgsqlDbType.TimestampTz).Value = (object?)user.FailedLoginLast ?? DBNull.Value;
-        command.Parameters.Add("BlockedUntil", NpgsqlDbType.TimestampTz).Value = (object?)user.BlockedUntil ?? DBNull.Value;
-        command.Parameters.Add("ModifiedAt", NpgsqlDbType.TimestampTz).Value = user.ModifiedAt;
-        command.Parameters.Add("ModifiedBy", NpgsqlDbType.Text).Value = user.ModifiedBy.Value;
-        command.Parameters.Add("LastLogin", NpgsqlDbType.TimestampTz).Value = (object?)user.LastLogin ?? DBNull.Value;
-        return (bool?)await command.ExecuteScalarAsync(cancellationToken).ConfigureAwait(false);
+        await using var command = new NpgsqlCommand("", connection, transaction());
+        List<string> sets = ["modified_at = @at", "modified_by = @by"];
+        command.Parameters.Add("userUniqueId", NpgsqlDbType.Uuid).Value = userUniqueId;
+        command.Parameters.Add("at", NpgsqlDbType.TimestampTz).Value = change.At;
+        command.Parameters.Add("by", NpgsqlDbType.Text).Value = change.By.Value;
+        void SetText(string column, string? value)
+        {
+            sets.Add($"{column} = @{column}");
+            command.Parameters.Add(column, NpgsqlDbType.Text).Value = (object?)value ?? DBNull.Value;
+        }
+        void SetFlag(string column, bool value)
+        {
+            sets.Add($"{column} = @{column}");
+            command.Parameters.Add(column, NpgsqlDbType.Boolean).Value = value;
+        }
+
+        if (change.Email is { } email)
+        {
+            SetText("email", email.Address);
+            SetFlag("email_verified", email.Verified);
+        }
+        else if (change.ProvenEmail is { } proven)
+        {
+            sets.Add("email_verified = case when email = @proven then true else email_verified end");
+            command.Parameters.Add("proven", NpgsqlDbType.Text).Value = proven;
+        }
+        if (change.DisplayName is { } displayName)
+            SetText("display_name", displayName);
+        if (change.Preferences is { } preferences)
+        {
+            SetText("locale", preferences.Locale);
+            SetText("time_zone", preferences.TimeZone);
+        }
+        if (change.Password is { } password)
+            SetText("password_hash", password.Hash);
+        if (change.IsEnabled is { } enabled)
+            SetFlag("is_enabled", enabled);
+        if (change.ForgetFailedLogins)
+            sets.Add("failed_login_count = 0, failed_login_last = null, blocked_until = null");
+        var condition = "";
+        if (change.ConfirmedPasswordHash is { } confirmed)
+        {
+            condition = "and password_hash = @confirmed and is_enabled = true and (blocked_until is null or blocked_until <= @at)";
+            command.Parameters.Add("confirmed", NpgsqlDbType.Text).Value = confirmed;
+        }
+        command.CommandText =
+            $"""
+            update ident.users
+            set {string.Join(", ", sets)}
+            where user_unique_id = @userUniqueId and is_deleted = false {condition}
+            returning email, display_name
+            """;
+        await using var reader = await command.ExecuteReaderAsync(cancellationToken).ConfigureAwait(false);
+        return await reader.ReadAsync(cancellationToken).ConfigureAwait(false) ? (reader.GetString("email"), reader.GetString("display_name")) : null;
     }
 
     // One statement, on the row as it is. The stamp tells whether the account is still the one whose password was verified: it

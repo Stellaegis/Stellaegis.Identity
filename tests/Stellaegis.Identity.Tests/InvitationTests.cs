@@ -92,9 +92,8 @@ public sealed class InvitationTests
         var jane = await host.CreateUserAsync();
         var john = await host.CreateUserAsync("john@acme.test", displayName: "John");
         var users = host.Get<IAuthUserStore>();
-        var unproven = (await users.GetByUniqueIdAsync(jane, Ct))!;
-        unproven.EmailVerified = false;   // activated by a link handed over: the address is not proven
-        await users.UpdateAsync(unproven, Ct);
+        // Activated by a link handed over: the address is not proven.
+        await users.UpdateAsync(jane, new AccountChange(Actor.Parse("admin"), host.Clock.Now) { Email = new AccountEmail("jane@acme.test", Verified: false) }, Ct);
 
         var token = invitations.Invite("jane@acme.test", sentByEmail: false);
         Assert.Equal(IdentityErrors.InvitationOtherAddress, (await service.AcceptAsync(token, john, Ct)).Error);

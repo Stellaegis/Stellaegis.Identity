@@ -55,14 +55,17 @@ public sealed class ProfileService(
             return Result.Failure<AccountProfile>(IdentityErrors.AccountNotFound);
 
         var renamed = !string.Equals(user.DisplayName, name, StringComparison.Ordinal);
+        var change = new AccountChange(user.AsActor(), clock.GetUtcNow())
+        {
+            DisplayName = renamed ? name : null,
+            Preferences = new AccountPreferences(locale, timeZone),
+        };
+        if (!await users.UpdateAsync(userUniqueId, change, cancellationToken))
+            return Result.Failure<AccountProfile>(IdentityErrors.AccountNotFound);
+
         user.DisplayName = name;
         user.Locale = locale;
         user.TimeZone = timeZone;
-        user.ModifiedAt = clock.GetUtcNow();
-        user.ModifiedBy = user.AsActor();
-        if (!await users.UpdateAsync(user, cancellationToken))
-            return Result.Failure<AccountProfile>(IdentityErrors.AccountNotFound);
-
         var profile = await ProfileOfAsync(user, cancellationToken);
         if (renamed)
             await PublishAsync(profile, cancellationToken);

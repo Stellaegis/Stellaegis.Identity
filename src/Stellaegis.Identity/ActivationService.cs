@@ -44,11 +44,13 @@ public sealed class ActivationService(
         if (!await tokens.TryConsumeAsync(stored.TokenHash, now, cancellationToken))
             return Result.Failure(IdentityErrors.InvalidActivationToken);
 
-        user.PasswordHash = hasher.Hash(password);
-        user.EmailVerified |= stored.Delivery == TokenDelivery.Email;   // the link reached the address the system sent it to
-        user.ModifiedAt = now;
-        user.ModifiedBy = user.AsActor();
-        await users.UpdateAsync(user, cancellationToken);
+        var change = new AccountChange(user.AsActor(), now)
+        {
+            Password = new AccountPassword(hasher.Hash(password)),
+            ProvenEmail = stored.Delivery == TokenDelivery.Email ? stored.Email : null,   // the link reached the address the system sent it to
+        };
+        if (!await users.UpdateAsync(user.UserUniqueId, change, cancellationToken))
+            return Result.Failure(IdentityErrors.InvalidActivationToken);
         logger.LogInformation("Account {UserUniqueId} activated", user.UserUniqueId);
         return Result.Success();
     }

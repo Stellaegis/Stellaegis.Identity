@@ -134,7 +134,8 @@ the two engines. A failed login is counted by the store in one write, `IAuthUser
 that attempts sent together all count and a lockout cannot be outrun. A login is recorded the same way,
 `IAuthUserStore.RecordLoginAsync`: it forgets the failed logins once complete — a right password whose second factor is
 still due forgets none —, and is refused when the account was blocked, locked out or given another password while it was
-being verified.
+being verified. Every other gesture says what it changes, an `AccountChange`, and `IAuthUserStore.UpdateAsync` writes that
+alone: two gestures at once both hold, and none brings back what it had read.
 
 ### The links an account receives
 
@@ -317,8 +318,7 @@ whose account is gone. `CookieSignIn.RefreshAsync` holds the session against the
 made such a change itself, the person having proved their password, goes on by `RefreshAfterOwnChangeAsync`, which
 takes the new stamp — the account pages call it, and a host's own page calls it right after such a change and never
 otherwise. The stores write the stamp at the creation and replace it alone, `IAuthUserStore.RenewSecurityStampAsync`:
-an update of the account never writes it, so that one written from an account read a moment before cannot bring an
-old stamp back.
+an update of the account never writes it.
 
 **The tokens of a token issuer are held against the stamp too.** The claim of the stamp is
 `SessionClaims.SecurityStamp` of Primitives, `stellaegis.security_stamp`: a token issuer keeps it from the session,

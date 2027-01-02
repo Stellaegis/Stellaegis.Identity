@@ -116,22 +116,19 @@ public abstract class IdentityStoreTests(IIdentityDatabaseFixture database) : ID
         Assert.Null(byId.TimeZone);
         Assert.Equal(user.UserUniqueId, byEmail!.UserUniqueId);
 
-        byId.DisplayName = "Jane Doe";
-        byId.EmailVerified = true;
-        byId.Locale = "en-GB";
-        byId.TimeZone = "America/Argentina/ComodRivadavia";
-        byId.FailedLoginCount = 2;
-        byId.BlockedUntil = _clock.Now.AddMinutes(15);
-        byId.LastLogin = _clock.Now;
-        byId.ModifiedBy = byId.AsActor();
-        Assert.True(await Users.UpdateAsync(byId, Ct));
+        var later = _clock.Now.AddMinutes(1);
+        Assert.True(await Users.UpdateAsync(user.UserUniqueId, new AccountChange(byId.AsActor(), later)
+        {
+            DisplayName = "Jane Doe",
+            ProvenEmail = user.Email,
+            Preferences = new AccountPreferences("en-GB", "America/Argentina/ComodRivadavia"),
+        }, Ct));
         var updated = await Users.GetByUniqueIdAsync(user.UserUniqueId, Ct);
         Assert.Equal("Jane Doe", updated!.DisplayName);
-        Assert.Equal(2, updated.FailedLoginCount);
         Assert.True(updated.EmailVerified);
         Assert.Equal("en-GB", updated.Locale);
         Assert.Equal("America/Argentina/ComodRivadavia", updated.TimeZone);
-        Assert.Equal(_clock.Now.AddMinutes(15), updated.BlockedUntil);
+        Assert.Equal(later, updated.ModifiedAt);
         Assert.Equal(byId.AsActor(), updated.ModifiedBy);
 
         Assert.Contains(user.UserUniqueId, (await Users.ListByUniqueIdsAsync([user.UserUniqueId, Guid.NewGuid()], Ct)).Select(u => u.UserUniqueId));
@@ -141,6 +138,50 @@ public abstract class IdentityStoreTests(IIdentityDatabaseFixture database) : ID
         Assert.Contains(user.UserUniqueId, (await Users.ListByUniqueIdsAsync(many, Ct)).Select(u => u.UserUniqueId));
         Assert.True(await Users.CountAsync(cancellationToken: Ct) >= 1);
         Assert.Contains((await Users.ListAsync(0, 1000, cancellationToken: Ct)).Select(u => u.UserUniqueId), id => id == user.UserUniqueId);
+    }
+
+    [Fact]
+    public async Task A_change_writes_what_it_sets_and_leaves_the_rest()
+    {
+        var user = NewUser();
+        await Users.CreateAsync(user, Ct);
+        var admin = Actor.Parse("admin");
+        async Task<AuthUser> ChangedAsync(AccountChange change)
+        {
+            Assert.True(await Users.UpdateAsync(user.UserUniqueId, change, Ct));
+            return (await Users.GetByUniqueIdAsync(user.UserUniqueId, Ct))!;
+        }
+
+        Assert.True((await ChangedAsync(new(admin, _clock.Now) { Preferences = new("fr", "Europe/Paris") })).IsEnabled);
+        await Users.RecordFailedLoginAsync(user.UserUniqueId, _clock.Now, 1, TimeSpan.FromMinutes(15), Ct);
+        var disabled = await ChangedAsync(new(admin, _clock.Now) { IsEnabled = false });
+        Assert.False(disabled.IsEnabled);
+        Assert.Equal(("Jane", user.Email, user.PasswordHash), (disabled.DisplayName, disabled.Email, disabled.PasswordHash));
+        Assert.Equal(("fr", "Europe/Paris"), (disabled.Locale, disabled.TimeZone));
+        Assert.Equal(1, disabled.FailedLoginCount);
+        Assert.NotNull(disabled.BlockedUntil);
+
+        // A proof holds for its own address only.
+        Assert.False((await ChangedAsync(new(admin, _clock.Now) { ProvenEmail = "another@acme.test" })).EmailVerified);
+        var address = $"{Guid.NewGuid():N}@acme.test";
+        var moved = await ChangedAsync(new(admin, _clock.Now) { Email = new(address, Verified: true) });
+        Assert.Equal((address, true), (moved.Email, moved.EmailVerified));
+        Assert.False((await ChangedAsync(new(admin, _clock.Now) { Email = new(address, Verified: false) })).EmailVerified);
+
+        // A password confirmed is one of an account enabled and not locked out.
+        var confirmed = new AccountChange(admin, _clock.Now) { Password = new("chosen"), ConfirmedPasswordHash = user.PasswordHash };
+        Assert.False(await Users.UpdateAsync(user.UserUniqueId, confirmed, Ct));
+        await ChangedAsync(new(admin, _clock.Now) { IsEnabled = true });
+        Assert.False(await Users.UpdateAsync(user.UserUniqueId, confirmed, Ct));
+        var forgotten = await ChangedAsync(new(admin, _clock.Now) { ForgetFailedLogins = true });
+        Assert.Equal((0, null, null), (forgotten.FailedLoginCount, forgotten.FailedLoginLast, forgotten.BlockedUntil));
+        Assert.Equal("chosen", (await ChangedAsync(confirmed)).PasswordHash);
+        Assert.False(await Users.UpdateAsync(user.UserUniqueId, confirmed, Ct));
+
+        var cleared = await ChangedAsync(new(admin, _clock.Now) { Password = new(null), Preferences = new(null, null) });
+        Assert.Equal((null, null, null), (cleared.PasswordHash, cleared.Locale, cleared.TimeZone));
+        Assert.Equal(user.SecurityStamp, cleared.SecurityStamp);
+        Assert.False(await Users.UpdateAsync(Guid.NewGuid(), new(admin, _clock.Now) { DisplayName = "Nobody" }, Ct));
     }
 
     [Fact]
@@ -169,20 +210,20 @@ public abstract class IdentityStoreTests(IIdentityDatabaseFixture database) : ID
         Assert.Empty(await FindAsync($"{family} 1%0"));
         Assert.Empty(await FindAsync($"{family} 1_0"));
 
-        // A login writes the account and leaves its words; a new name replaces them.
-        user.LastLogin = _clock.Now;
-        Assert.True(await Users.UpdateAsync(user, Ct));
+        // A change of something else leaves the words; a new name replaces them, and keeps those of the e-mail.
+        Assert.True(await Users.UpdateAsync(user.UserUniqueId, new AccountChange(user.AsActor(), _clock.Now) { Preferences = new("fr", null) }, Ct));
         Assert.Equal([user.UserUniqueId], await FindAsync($"{family} hel"));
         var renamed = $"r{Guid.NewGuid():N}";
-        user.DisplayName = $"Hélène {renamed}";
-        Assert.True(await Users.UpdateAsync(user, Ct));
+        var rename = new AccountChange(user.AsActor(), _clock.Now) { DisplayName = $"Hélène {renamed}" };
+        Assert.True(await Users.UpdateAsync(user.UserUniqueId, rename, Ct));
         Assert.Equal([user.UserUniqueId], await FindAsync(renamed));
+        Assert.Equal([user.UserUniqueId], await FindAsync($"helene.{family}@ac"));
         Assert.Empty(await FindAsync($"{family} oeuvre"));
 
         Assert.True(await Users.SoftDeleteAsync(user.UserUniqueId, Actor.Parse("admin"), Ct));
         Assert.Empty(await FindAsync(renamed));
         Assert.Equal([other.UserUniqueId], await FindAsync(family));
-        Assert.False(await Users.UpdateAsync(user, Ct));
+        Assert.False(await Users.UpdateAsync(user.UserUniqueId, rename, Ct));
         await using var connection = await database.OpenAsync(asApplication: true, Ct);
         await using var words = connection.CreateCommand();
         words.CommandText = $"select count(*) from ident.user_search_terms where user_unique_id = '{user.UserUniqueId}'";
@@ -225,11 +266,10 @@ public abstract class IdentityStoreTests(IIdentityDatabaseFixture database) : ID
         var user = NewUser();
         await Users.CreateAsync(user, Ct);
 
-        user.Locale = "f";
-        await AssertRefusedAsync(() => Users.UpdateAsync(user, Ct), Refusal.Check);
-        user.Locale = null;
-        user.TimeZone = "";
-        await AssertRefusedAsync(() => Users.UpdateAsync(user, Ct), Refusal.Check);
+        Task ChooseAsync(string? locale, string? timeZone)
+            => Users.UpdateAsync(user.UserUniqueId, new AccountChange(user.AsActor(), _clock.Now) { Preferences = new(locale, timeZone) }, Ct);
+        await AssertRefusedAsync(() => ChooseAsync("f", null), Refusal.Check);
+        await AssertRefusedAsync(() => ChooseAsync(null, ""), Refusal.Check);
     }
 
     [Fact]
@@ -365,15 +405,13 @@ public abstract class IdentityStoreTests(IIdentityDatabaseFixture database) : ID
         var chosen = hasher.Hash("Another-Horse-10");
         var login = ActivatorUtilities.CreateInstance<LoginService>(host.Services, InterruptedUserStore.Around(Users, async () =>
         {
-            var current = (await Users.GetByUniqueIdAsync(user.UserUniqueId, Ct))!;
             if (change == "locked out")
             {
                 await Users.RecordFailedLoginAsync(user.UserUniqueId, host.Clock.Now, 1, TimeSpan.FromMinutes(15), Ct);
                 return;
             }
-            current.IsEnabled = change != "blocked";
-            current.PasswordHash = change == "password" ? chosen : current.PasswordHash;
-            Assert.True(await Users.UpdateAsync(current, Ct));
+            var admin = new AccountChange(Actor.Parse("admin"), host.Clock.Now);
+            Assert.True(await Users.UpdateAsync(user.UserUniqueId, change == "blocked" ? admin with { IsEnabled = false } : admin with { Password = new(chosen) }, Ct));
             Assert.True(await Users.RenewSecurityStampAsync(user.UserUniqueId, SecurityStamps.New(), Ct));
         }));
 
@@ -389,6 +427,65 @@ public abstract class IdentityStoreTests(IIdentityDatabaseFixture database) : ID
         Assert.Null(after.LastLogin);
     }
 
+    // A service whose first reading of an account is followed by meanwhile: the accounts of the engine, the rest in memory.
+    private TService Interrupted<TService>(TestHost host, Func<Task> meanwhile)
+        => ActivatorUtilities.CreateInstance<TService>(host.Services, InterruptedUserStore.Around(Users, meanwhile));
+
+    [Fact]
+    public async Task Two_gestures_at_once_on_an_account_both_hold()
+    {
+        using var host = new TestHost();
+        var user = NewUser();
+        await Users.CreateAsync(user, Ct);
+        var administration = ActivatorUtilities.CreateInstance<AccountAdministrationService>(host.Services, Users);
+        var profiles = Interrupted<ProfileService>(host, async () =>
+        {
+            Assert.True((await administration.BlockAsync(user.UserUniqueId, Actor.Parse("admin"), Ct)).IsSuccess);
+            await Users.RecordFailedLoginAsync(user.UserUniqueId, _clock.Now, 5, TimeSpan.FromMinutes(15), Ct);
+        });
+
+        Assert.True((await profiles.UpdateAsync(user.UserUniqueId, "Jane Doe", "fr", null, Ct)).IsSuccess);
+
+        var after = (await Users.GetByUniqueIdAsync(user.UserUniqueId, Ct))!;
+        Assert.Equal("Jane Doe", after.DisplayName);
+        Assert.Equal("fr", after.Locale);
+        Assert.False(after.IsEnabled);
+        Assert.Equal(1, after.FailedLoginCount);
+    }
+
+    [Theory]
+    [InlineData("blocked")]
+    [InlineData("password")]
+    [InlineData("locked out")]
+    public async Task What_changes_while_the_current_password_is_verified_holds_and_refuses_the_new_one(string change)
+    {
+        using var host = new TestHost();
+        var user = NewUser();
+        user.PasswordHash = host.Get<PasswordHasher>().Hash("Correct-Horse-9");
+        await Users.CreateAsync(user, Ct);
+        var administration = ActivatorUtilities.CreateInstance<AccountAdministrationService>(host.Services, Users);
+        AuthUser? meanwhile = null;
+        var account = Interrupted<AccountService>(host, async () =>
+        {
+            if (change == "blocked")
+                Assert.True((await administration.BlockAsync(user.UserUniqueId, Actor.Parse("admin"), Ct)).IsSuccess);
+            else if (change == "locked out")
+                await Users.RecordFailedLoginAsync(user.UserUniqueId, host.Clock.Now, 1, TimeSpan.FromMinutes(15), Ct);
+            else
+                Assert.True((await ActivatorUtilities.CreateInstance<AccountService>(host.Services, Users).ChangePasswordAsync(user.UserUniqueId, "Correct-Horse-9", "Another-Horse-10", cancellationToken: Ct)).IsSuccess);
+            meanwhile = await Users.GetByUniqueIdAsync(user.UserUniqueId, Ct);
+        });
+
+        var changed = await account.ChangePasswordAsync(user.UserUniqueId, "Correct-Horse-9", "New-Horse-10", cancellationToken: Ct);
+
+        Assert.Equal(IdentityErrors.InvalidCurrentPassword, changed.Error);
+        var after = (await Users.GetByUniqueIdAsync(user.UserUniqueId, Ct))!;
+        Assert.Equal(meanwhile!.PasswordHash, after.PasswordHash);
+        Assert.Equal(change != "blocked", after.IsEnabled);
+        Assert.Equal(change == "locked out", after.BlockedUntil is not null);
+        Assert.Equal(meanwhile.SecurityStamp, after.SecurityStamp);
+    }
+
     [Fact]
     public async Task A_deleted_account_stays_hidden_and_keeps_its_id_and_a_disabled_one_is_blocked_at_the_door()
     {
@@ -402,7 +499,7 @@ public abstract class IdentityStoreTests(IIdentityDatabaseFixture database) : ID
 
         Assert.True(await Users.SoftDeleteAsync(deleted.UserUniqueId, Actor.Parse("admin"), Ct));
         Assert.False(await Users.SoftDeleteAsync(deleted.UserUniqueId, Actor.Parse("admin"), Ct));
-        Assert.False(await Users.UpdateAsync(deleted, Ct));
+        Assert.False(await Users.UpdateAsync(deleted.UserUniqueId, new AccountChange(Actor.Parse("admin"), _clock.Now) { IsEnabled = true }, Ct));
 
         Assert.Null(await Users.GetByUniqueIdAsync(deleted.UserUniqueId, Ct));
         Assert.Null(await Users.GetByEmailAsync(deleted.Email, Ct));
@@ -622,8 +719,7 @@ public abstract class IdentityStoreTests(IIdentityDatabaseFixture database) : ID
 
         var renewed = SecurityStamps.New();
         Assert.True(await Users.RenewSecurityStampAsync(user.UserUniqueId, renewed, Ct));
-        read.DisplayName = "Jane Doe";   // read before the renewal: its stamp is the old one
-        Assert.True(await Users.UpdateAsync(read, Ct));
+        Assert.True(await Users.UpdateAsync(user.UserUniqueId, new AccountChange(read.AsActor(), _clock.Now) { DisplayName = "Jane Doe" }, Ct));
         var after = (await Users.GetByUniqueIdAsync(user.UserUniqueId, Ct))!;
         Assert.Equal("Jane Doe", after.DisplayName);
         Assert.Equal(renewed, after.SecurityStamp);

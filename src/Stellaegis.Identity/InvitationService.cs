@@ -83,13 +83,8 @@ public sealed class InvitationService(
         var accepted = await acceptance!.AcceptAsync(token!, Subject.Parse(user.Subject), verified, cancellationToken);
         if (accepted.IsFailure)
             return accepted;
-        if (!user.EmailVerified)
-        {
-            user.EmailVerified = true;   // the link reached the address: the account's address is proven
-            user.ModifiedAt = clock.GetUtcNow();
-            user.ModifiedBy = user.AsActor();
-            await users.UpdateAsync(user, cancellationToken);
-        }
+        if (!user.EmailVerified)   // the link reached the address: the account's address is proven
+            await users.UpdateAsync(userUniqueId, new AccountChange(user.AsActor(), clock.GetUtcNow()) { ProvenEmail = offer.Email }, cancellationToken);
         logger.LogInformation("Invitation accepted by {UserUniqueId}", userUniqueId);
         return Result.Success();
     }

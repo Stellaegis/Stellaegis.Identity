@@ -81,12 +81,27 @@ internal sealed class InMemoryAuthUserStore(InMemoryIdentityData data) : IAuthUs
         return Task.CompletedTask;
     }
 
-    public Task<bool> UpdateAsync(AuthUser user, CancellationToken cancellationToken = default)
-        => Task.FromResult(Write(user.UserUniqueId, existing =>
+    public Task<bool> UpdateAsync(Guid userUniqueId, AccountChange change, CancellationToken cancellationToken = default)
+        => Task.FromResult(Write(userUniqueId, account =>
         {
-            var updated = user.Copy();
-            updated.SecurityStamp = existing.SecurityStamp;   // never written by an update
-            return updated;
+            if (change.ConfirmedPasswordHash is { } confirmed
+                && (!string.Equals(account.PasswordHash, confirmed, StringComparison.Ordinal) || !account.IsEnabled || account.BlockedUntil > change.At))
+                return null;
+            account.ModifiedAt = change.At;
+            account.ModifiedBy = change.By;
+            if (change.Email is { } email)
+                (account.Email, account.EmailVerified) = (email.Address, email.Verified);
+            else if (string.Equals(account.Email, change.ProvenEmail, StringComparison.Ordinal))
+                account.EmailVerified = true;
+            account.DisplayName = change.DisplayName ?? account.DisplayName;
+            if (change.Preferences is { } preferences)
+                (account.Locale, account.TimeZone) = (preferences.Locale, preferences.TimeZone);
+            if (change.Password is { } password)
+                account.PasswordHash = password.Hash;
+            account.IsEnabled = change.IsEnabled ?? account.IsEnabled;
+            if (change.ForgetFailedLogins)
+                ForgetFailedLogins(account);
+            return account;
         }) is not null);
 
     public Task<bool> RenewSecurityStampAsync(Guid userUniqueId, string securityStamp, CancellationToken cancellationToken = default)
@@ -108,11 +123,7 @@ internal sealed class InMemoryAuthUserStore(InMemoryIdentityData data) : IAuthUs
             if (rehashed is not null && string.Equals(account.PasswordHash, user.PasswordHash, StringComparison.Ordinal))
                 account.PasswordHash = rehashed;
             if (completed)
-            {
-                account.FailedLoginCount = 0;
-                account.FailedLoginLast = null;
-                account.BlockedUntil = null;
-            }
+                ForgetFailedLogins(account);
             return account;
         }) is not null);
 
@@ -139,6 +150,13 @@ internal sealed class InMemoryAuthUserStore(InMemoryIdentityData data) : IAuthUs
         if (deleted)
             data.Avatars.TryRemove(userUniqueId, out _);
         return Task.FromResult(deleted);
+    }
+
+    private static void ForgetFailedLogins(AuthUser account)
+    {
+        account.FailedLoginCount = 0;
+        account.FailedLoginLast = null;
+        account.BlockedUntil = null;
     }
 
     // What write makes of a copy of the account, kept in its place; null when there is no such account, it is deleted, or

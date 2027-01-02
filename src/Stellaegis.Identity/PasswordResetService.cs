@@ -79,13 +79,14 @@ public sealed class PasswordResetService(
         if (!await tokens.TryConsumeAsync(stored.TokenHash, now, cancellationToken))
             return Result.Failure(IdentityErrors.InvalidResetToken);
 
-        user.PasswordHash = hasher.Hash(newPassword);
-        user.EmailVerified |= stored.Delivery == TokenDelivery.Email;   // the link reached the address the system sent it to
-        user.FailedLoginCount = 0;
-        user.BlockedUntil = null;
-        user.ModifiedAt = now;
-        user.ModifiedBy = user.AsActor();
-        await users.UpdateAsync(user, cancellationToken);
+        var change = new AccountChange(user.AsActor(), now)
+        {
+            Password = new AccountPassword(hasher.Hash(newPassword)),
+            ProvenEmail = stored.Delivery == TokenDelivery.Email ? stored.Email : null,   // the link reached the address the system sent it to
+            ForgetFailedLogins = true,
+        };
+        if (!await users.UpdateAsync(user.UserUniqueId, change, cancellationToken))
+            return Result.Failure(IdentityErrors.InvalidResetToken);
         await SecurityStamps.RenewAsync(users, events, clock, user.UserUniqueId, UserSecurityStampRenewedEvent.PasswordReason, cancellationToken);
         await events.PublishAsync(new UserPasswordChangedEvent { OccurredAt = now, UserUniqueId = user.UserUniqueId, Reason = UserPasswordChangedEvent.ResetReason }, cancellationToken);
         logger.LogInformation("Password of {UserUniqueId} reset", user.UserUniqueId);
