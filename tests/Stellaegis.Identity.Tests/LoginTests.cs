@@ -486,6 +486,10 @@ public sealed class MfaTests
         Assert.Equal(MfaMethod.Totp, status.Method);
         Assert.Null(status.PendingSecret);
         Assert.Equal(host.Clock.Now, status.EnabledAt);
+
+        // Enabled, it is not replaced: it is disabled first.
+        var another = await mfa.BeginSetupAsync(id);
+        Assert.Equal(IdentityErrors.MfaNotPending, (await mfa.ConfirmSetupAsync(id, new Totp(Base32Encoding.ToBytes(another)).ComputeTotp(host.Clock.Now.UtcDateTime))).Error);
         Assert.Contains("otpauth://totp/Stellaegis:jane%40acme.test?secret=", MfaService.GetOtpAuthUri(secret, "jane@acme.test"));
 
         await mfa.DisableAsync(id);

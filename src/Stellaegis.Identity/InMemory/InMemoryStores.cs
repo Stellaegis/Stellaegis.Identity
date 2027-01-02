@@ -354,13 +354,9 @@ internal sealed class InMemoryMfaStore(InMemoryIdentityData data) : IMfaStore
         return Task.CompletedTask;
     }
 
-    public Task EnableAsync(Guid userUniqueId, DateTimeOffset enabledAt, CancellationToken cancellationToken = default)
-    {
-        data.Mfa.AddOrUpdate(userUniqueId,
-            _ => new MfaRecord { UserUniqueId = userUniqueId, IsEnabled = true, EnabledAt = enabledAt, Method = MfaMethod.Totp },
-            (_, old) => old with { TotpSecret = old.PendingSecret, PendingSecret = null, IsEnabled = true, EnabledAt = enabledAt, Method = MfaMethod.Totp });
-        return Task.CompletedTask;
-    }
+    public Task<bool> EnableAsync(Guid userUniqueId, string pendingSecret, DateTimeOffset enabledAt, CancellationToken cancellationToken = default)
+        => Task.FromResult(data.Mfa.TryGetValue(userUniqueId, out var old) && !old.IsEnabled && string.Equals(old.PendingSecret, pendingSecret, StringComparison.Ordinal)
+            && data.Mfa.TryUpdate(userUniqueId, old with { TotpSecret = pendingSecret, PendingSecret = null, IsEnabled = true, EnabledAt = enabledAt, Method = MfaMethod.Totp }, old));
 
     public Task EnableEmailAsync(Guid userUniqueId, DateTimeOffset enabledAt, CancellationToken cancellationToken = default)
     {

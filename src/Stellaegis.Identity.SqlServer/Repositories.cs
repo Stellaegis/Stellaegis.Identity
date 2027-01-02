@@ -829,18 +829,19 @@ internal sealed class MfaRepository(SqlConnection connection, Func<SqlTransactio
         return await command.ExecuteNonQueryAsync(cancellationToken).ConfigureAwait(false) == 1;
     }
 
-    public async Task EnableAsync(Guid userUniqueId, DateTimeOffset enabledAt, CancellationToken cancellationToken)
+    public async Task<bool> EnableAsync(Guid userUniqueId, string pendingSecret, DateTimeOffset enabledAt, CancellationToken cancellationToken)
     {
         await using var command = new SqlCommand(
             """
             update ident.user_mfa
             set totp_secret = pending_secret, pending_secret = null, is_enabled = 1, enabled_at = @enabledAt, method = N'totp'
-            where user_unique_id = @userUniqueId
+            where user_unique_id = @userUniqueId and pending_secret = @pendingSecret and is_enabled = 0
             """,
             connection, transaction());
         command.Parameters.Add("@userUniqueId", SqlDbType.UniqueIdentifier).Value = userUniqueId;
         command.Parameters.Add("@enabledAt", SqlDbType.DateTimeOffset).Value = enabledAt;
-        await command.ExecuteNonQueryAsync(cancellationToken).ConfigureAwait(false);
+        command.Parameters.Add("@pendingSecret", SqlDbType.NVarChar, Sizes.Text).Value = pendingSecret;
+        return await command.ExecuteNonQueryAsync(cancellationToken).ConfigureAwait(false) > 0;
     }
 
     public async Task EnableEmailAsync(Guid userUniqueId, DateTimeOffset enabledAt, CancellationToken cancellationToken)

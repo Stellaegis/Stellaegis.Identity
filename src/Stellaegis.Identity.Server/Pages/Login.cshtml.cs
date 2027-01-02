@@ -99,7 +99,7 @@ internal sealed class LoginModel(
                 return Redirect("/login/mfa");
             }
             case LoginStep.RequiresMfaSetup:
-                pending.Write(HttpContext, PendingStates.MfaSetup, result.UserUniqueId.ToString("N"), ReturnUrl ?? "", result.Email);
+                pending.Write(HttpContext, PendingStates.MfaSetup, result.UserUniqueId.ToString("N"), ReturnUrl ?? "", result.Email, result.SecurityStamp, "");
                 return Redirect("/login/mfa-setup");
             case LoginStep.Succeeded:
                 await signIn.SignInAsync(HttpContext, result.Principal!, Input.RememberMe);

@@ -22,6 +22,10 @@ internal sealed class AccountMfaSetupModel(MfaService mfa, AccountService accoun
     [BindProperty]
     public string? Password { get; set; }
 
+    /// <summary>The key the page had shown, which it shows again after a wrong code.</summary>
+    [BindProperty]
+    public string? Key { get; set; }
+
     public MfaEnrollment Enrollment { get; private set; } = new("", "");
 
     public async Task<IActionResult> OnGetAsync(CancellationToken cancellationToken)
@@ -57,8 +61,7 @@ internal sealed class AccountMfaSetupModel(MfaService mfa, AccountService accoun
         {
             if (confirmed.Error != IdentityErrors.InvalidCurrentPassword)
                 ModelState.AddModelError(nameof(Code), texts["MfaSetup.CodeInvalid"]);
-            var record = await mfa.GetStatusAsync(userId, cancellationToken);
-            var secret = record?.PendingSecret ?? await mfa.BeginSetupAsync(userId, cancellationToken);
+            var secret = await mfa.ResumeSetupAsync(userId, Key, cancellationToken);
             Enrollment = MfaEnrollment.Of(secret, this.UserEmail(), pages.Value.ApplicationName);
             return Page();
         }

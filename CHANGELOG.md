@@ -20,16 +20,31 @@ adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
   account was blocked, locked out or given another password while the current one was verified.
 - **A link proves the address it was sent to, and no other.** A reset or activation link sent to the former address of an
   account, used after an administrator changed it, marked the new address as proven.
+- **The enrollment a policy requires no longer lets the password alone through.** Where `Mfa:RequireForAllUsers` is set, a
+  browser left on `/login/mfa-setup` since before the person enrolled could complete its login without a code, or replace
+  their authenticator by its own. The login now completes in the browser that enrolled only, and the others start again. The
+  store enables the very secret whose code was checked, and none over a second factor enabled already.
+
+### Fixed
+
+- **A wrong code on the two pages that enroll an authenticator shows the same key again.** They showed the key as it is
+  stored, encrypted, which no authenticator reads. Only the key the browser had been shown comes back; a new one otherwise.
 
 ### Added
 
 - **`IAuthUserStore.RecordLoginAsync`**, which a store written outside the package implements.
+- **`MfaService.ResumeSetupAsync`**, the key to show again after a wrong code, for a host's own pages.
+- **`LoginResult.SecurityStamp`**, when a second factor must be set up: what a host's own pages keep with the pending login.
 
 ### Changed
 
 - **`IAuthUserStore.UpdateAsync` takes an `AccountChange`**, what one gesture changes, in place of a whole `AuthUser`.
   Breaking for a store written outside the package, and for a host that calls it:
   `users.UpdateAsync(id, new AccountChange(actor, now) { IsEnabled = false })`.
+- **`IMfaStore.EnableAsync` takes the pending secret, and says whether it was enabled**; `LoginResult.MfaSetupRequired` takes the
+  security stamp. Breaking for a store written outside the package, and for who builds that result.
+- **`MfaService.ConfirmSetupAsync` refuses an account whose second factor is enabled**, `Mfa.NotPending`: it is disabled first,
+  as the pages already asked.
 - **The accounts in memory are copies**, as those of a database: changing an `AuthUser` that was read writes nothing.
 
 ## [9.5.0] — 2027-01-01

@@ -472,7 +472,10 @@ avatar and the profile —, the avatar itself, the password, the e-mail, the sec
 sign-in history, the deletion. With a session open in the browser, `/login` shows it — the avatar, the name
 and the address of its account — with "Continue", to the way back, and "Switch account", which signs it out
 and shows the form, rather than following it: on a shared computer, or with an account kept for testing, the
-account a session names is not always the one meant. The host mounts the pages beside what it serves:
+account a session names is not always the one meant. Where the policy requires a second factor of everyone,
+`/login/mfa-setup` completes the login of the browser that enrolled, and of no other: the password alone opens the page, so
+that the first enrollment, like a change of password or a block, ends every other one pending, and an authenticator
+enrolled is never replaced there. The host mounts the pages beside what it serves:
 
 ```csharp
 builder.Services.AddStellaegisIdentityCookie();

@@ -785,18 +785,19 @@ internal sealed class MfaRepository(NpgsqlConnection connection, Func<NpgsqlTran
         return await command.ExecuteNonQueryAsync(cancellationToken).ConfigureAwait(false) == 1;
     }
 
-    public async Task EnableAsync(Guid userUniqueId, DateTimeOffset enabledAt, CancellationToken cancellationToken)
+    public async Task<bool> EnableAsync(Guid userUniqueId, string pendingSecret, DateTimeOffset enabledAt, CancellationToken cancellationToken)
     {
         await using var command = new NpgsqlCommand(
             """
             update ident.user_mfa
             set totp_secret = pending_secret, pending_secret = null, is_enabled = true, enabled_at = @enabledAt, method = 'totp'
-            where user_unique_id = @userUniqueId
+            where user_unique_id = @userUniqueId and pending_secret = @pendingSecret and is_enabled = false
             """,
             connection, transaction());
         command.Parameters.Add("userUniqueId", NpgsqlDbType.Uuid).Value = userUniqueId;
         command.Parameters.Add("enabledAt", NpgsqlDbType.TimestampTz).Value = enabledAt;
-        await command.ExecuteNonQueryAsync(cancellationToken).ConfigureAwait(false);
+        command.Parameters.Add("pendingSecret", NpgsqlDbType.Text).Value = pendingSecret;
+        return await command.ExecuteNonQueryAsync(cancellationToken).ConfigureAwait(false) > 0;
     }
 
     public async Task EnableEmailAsync(Guid userUniqueId, DateTimeOffset enabledAt, CancellationToken cancellationToken)

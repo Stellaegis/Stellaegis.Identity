@@ -1,4 +1,5 @@
 using System.Security.Cryptography;
+using System.Text;
 using Microsoft.Extensions.Options;
 using OtpNet;
 using Stellaegis.Primitives;
@@ -26,20 +27,35 @@ public sealed class MfaService(IMfaStore store, IAuthUserStore users, TotpSecret
     }
 
     /// <summary>
+    /// The secret to show again after a wrong code: <paramref name="shown"/>, the one the page had shown, when it is still
+    /// the one pending, or a new one. The pending secret is never told to who does not hold it: before the second factor
+    /// is enabled, whoever has the password can start an enrollment too, and would read the key of the person's authenticator.
+    /// </summary>
+    public async Task<string> ResumeSetupAsync(Guid userUniqueId, string? shown, CancellationToken cancellationToken = default)
+    {
+        if (!string.IsNullOrEmpty(shown) && await store.GetAsync(userUniqueId, cancellationToken) is { PendingSecret: { } pending }
+            && CryptographicOperations.FixedTimeEquals(Encoding.UTF8.GetBytes(protector.Unprotect(userUniqueId, pending).SecretBase32), Encoding.UTF8.GetBytes(shown)))
+            return shown;
+        return await BeginSetupAsync(userUniqueId, cancellationToken);
+    }
+
+    /// <summary>
     /// Checks <paramref name="code"/> against the pending secret and, when it holds, makes the secret active and
-    /// enables the second factor by authenticator.
+    /// enables the second factor by authenticator. A second factor enabled already is never replaced, it is disabled first:
+    /// <see cref="IdentityErrors.MfaNotPending"/>.
     /// </summary>
     public async Task<Result> ConfirmSetupAsync(Guid userUniqueId, string code, CancellationToken cancellationToken = default)
     {
         if (!Allows(MfaMethod.Totp))
             return Result.Failure(IdentityErrors.MfaMethodNotAllowed);
         var record = await store.GetAsync(userUniqueId, cancellationToken);
-        if (record?.PendingSecret is null)
+        if (record is not { PendingSecret: not null, IsEnabled: false })
             return Result.Failure(IdentityErrors.MfaNotPending);
         var (secret, _) = protector.Unprotect(userUniqueId, record.PendingSecret);
         if (Verify(secret, code) is not { } step)
             return Result.Failure(IdentityErrors.InvalidMfaCode);
-        await store.EnableAsync(userUniqueId, clock.GetUtcNow(), cancellationToken);
+        if (!await store.EnableAsync(userUniqueId, record.PendingSecret, clock.GetUtcNow(), cancellationToken))
+            return Result.Failure(IdentityErrors.MfaNotPending);
         await store.TryUseStepAsync(userUniqueId, step, cancellationToken);   // the code that confirmed is spent too
         await SecurityStamps.RenewAsync(users, events, clock, userUniqueId, UserSecurityStampRenewedEvent.MfaReason, cancellationToken);
         return Result.Success();

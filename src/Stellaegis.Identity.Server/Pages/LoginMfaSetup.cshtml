@@ -25,6 +25,8 @@ else
     <p class="auth-help">@T["MfaSetup.RequiredHelp"]</p>
     <partial name="_MfaEnrollment" model="Model.Enrollment" />
     <form class="auth-form" method="post" autocomplete="off">
+        @* Written by hand: a tag helper would repeat the key posted rather than the one shown. *@
+        <input type="hidden" name="Key" value="@Model.Enrollment.SecretKey" />
         <div class="auth-field">
             <label class="auth-label" for="Code">@T["Field.AppCode"]</label>
             <input class="auth-input auth-input-code" asp-for="Code" type="text" inputmode="numeric" autocomplete="one-time-code" autofocus />

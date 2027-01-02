@@ -30,13 +30,14 @@ public enum LoginStep
 /// <summary>The outcome of a login attempt.</summary>
 public sealed class LoginResult
 {
-    private LoginResult(LoginStep step, ClaimsPrincipal? principal, Error? error, Guid userUniqueId, string email)
+    private LoginResult(LoginStep step, ClaimsPrincipal? principal, Error? error, Guid userUniqueId, string email, string securityStamp = "")
     {
         Step = step;
         Principal = principal;
         Error = error;
         UserUniqueId = userUniqueId;
         Email = email;
+        SecurityStamp = securityStamp;
     }
 
     /// <summary>What the caller must do next.</summary>
@@ -57,6 +58,12 @@ public sealed class LoginResult
     /// <summary>The e-mail of the account, when a second factor is required — to send a code — or must be set up — to build the enrollment code.</summary>
     public string Email { get; }
 
+    /// <summary>
+    /// The security stamp of the account whose password held, when a second factor must be set up: what a host keeps with
+    /// the pending login, and holds against the account before it goes on. Never shown to the person.
+    /// </summary>
+    public string SecurityStamp { get; }
+
     /// <summary>The login completed.</summary>
     public static LoginResult Success(ClaimsPrincipal principal) => new(LoginStep.Succeeded, Guard.NotNull(principal), null, Guid.Empty, "");
 
@@ -67,5 +74,6 @@ public sealed class LoginResult
     public static LoginResult MfaRequired(Guid userUniqueId, string email) => new(LoginStep.RequiresMfa, null, null, userUniqueId, email);
 
     /// <summary>A second factor must be set up before the login completes.</summary>
-    public static LoginResult MfaSetupRequired(Guid userUniqueId, string email) => new(LoginStep.RequiresMfaSetup, null, null, userUniqueId, email);
+    public static LoginResult MfaSetupRequired(Guid userUniqueId, string email, string securityStamp)
+        => new(LoginStep.RequiresMfaSetup, null, null, userUniqueId, email, securityStamp);
 }

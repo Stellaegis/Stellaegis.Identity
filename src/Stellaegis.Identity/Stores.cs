@@ -171,8 +171,13 @@ public interface IMfaStore
     /// </summary>
     Task<bool> TryUseStepAsync(Guid userUniqueId, long step, CancellationToken cancellationToken = default);
 
-    /// <summary>Makes the pending secret the active one, and enables the second factor by authenticator, at <paramref name="enabledAt"/>.</summary>
-    Task EnableAsync(Guid userUniqueId, DateTimeOffset enabledAt, CancellationToken cancellationToken = default);
+    /// <summary>
+    /// Makes <paramref name="pendingSecret"/>, as it was read, the active secret, and enables the second factor by
+    /// authenticator, at <paramref name="enabledAt"/>. <see langword="false"/>, and nothing written, when another secret is
+    /// pending since or a second factor is enabled already: two enrollments at once leave the authenticator whose code
+    /// was checked, and the first of them.
+    /// </summary>
+    Task<bool> EnableAsync(Guid userUniqueId, string pendingSecret, DateTimeOffset enabledAt, CancellationToken cancellationToken = default);
 
     /// <summary>Enables the second factor by e-mail, clearing any TOTP secret, at <paramref name="enabledAt"/>.</summary>
     Task EnableEmailAsync(Guid userUniqueId, DateTimeOffset enabledAt, CancellationToken cancellationToken = default);

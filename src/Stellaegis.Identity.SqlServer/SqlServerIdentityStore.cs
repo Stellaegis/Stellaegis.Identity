@@ -323,10 +323,10 @@ internal sealed class SqlServerIdentityStore
         return await uow.Repo<MfaRepository>().TryUseStepAsync(userUniqueId, step, cancellationToken).ConfigureAwait(false);
     }
 
-    async Task IMfaStore.EnableAsync(Guid userUniqueId, DateTimeOffset enabledAt, CancellationToken cancellationToken)
+    async Task<bool> IMfaStore.EnableAsync(Guid userUniqueId, string pendingSecret, DateTimeOffset enabledAt, CancellationToken cancellationToken)
     {
         await using var uow = await _units.OpenAsync(cancellationToken).ConfigureAwait(false);
-        await uow.Repo<MfaRepository>().EnableAsync(userUniqueId, enabledAt, cancellationToken).ConfigureAwait(false);
+        return await uow.Repo<MfaRepository>().EnableAsync(userUniqueId, pendingSecret, enabledAt, cancellationToken).ConfigureAwait(false);
     }
 
     async Task IMfaStore.EnableEmailAsync(Guid userUniqueId, DateTimeOffset enabledAt, CancellationToken cancellationToken)

@@ -111,7 +111,7 @@ public sealed class LoginService(
             if (options.Value.Mfa.RequireForAllUsers)
             {
                 logger.LogInformation("Second factor to set up for {Email}, as the policy requires", user.Email);
-                return LoginResult.MfaSetupRequired(user.UserUniqueId, user.Email);
+                return LoginResult.MfaSetupRequired(user.UserUniqueId, user.Email, user.SecurityStamp);
             }
 
             logger.LogInformation("Login of {Email}", user.Email);

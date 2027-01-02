@@ -758,7 +758,10 @@ public abstract class IdentityStoreTests(IIdentityDatabaseFixture database) : ID
         Assert.False(pending.IsEnabled);
 
         var enabledAt = _clock.Now;
-        await Mfa.EnableAsync(user.UserUniqueId, enabledAt, Ct);
+        // The secret whose code was checked, and no other: another enrollment may have replaced it meanwhile.
+        Assert.False(await Mfa.EnableAsync(user.UserUniqueId, "KRSXG5CTMVRXEZLU", enabledAt, Ct));
+        Assert.False((await Mfa.GetAsync(user.UserUniqueId, Ct))!.IsEnabled);
+        Assert.True(await Mfa.EnableAsync(user.UserUniqueId, "JBSWY3DPEHPK3PXP", enabledAt, Ct));
         var enabled = await Mfa.GetAsync(user.UserUniqueId, Ct);
         Assert.True(enabled!.IsEnabled);
         Assert.Equal("JBSWY3DPEHPK3PXP", enabled.TotpSecret);
@@ -767,6 +770,11 @@ public abstract class IdentityStoreTests(IIdentityDatabaseFixture database) : ID
         Assert.Equal(MfaMethod.Totp, enabled.Method);
         Assert.Equal(new HashSet<Guid> { user.UserUniqueId }, await Mfa.GetEnabledUserIdsAsync([user.UserUniqueId, other.UserUniqueId], Ct));
         Assert.Empty(await Mfa.GetEnabledUserIdsAsync([], Ct));
+
+        // A second factor enabled is not replaced, even by a secret pending since.
+        await Mfa.SetPendingSecretAsync(user.UserUniqueId, "KRSXG5CTMVRXEZLU", Ct);
+        Assert.False(await Mfa.EnableAsync(user.UserUniqueId, "KRSXG5CTMVRXEZLU", enabledAt, Ct));
+        Assert.Equal("JBSWY3DPEHPK3PXP", (await Mfa.GetAsync(user.UserUniqueId, Ct))!.TotpSecret);
 
         // A code is accepted once: the step recorded only moves forward, atomically.
         Assert.Null(enabled.LastUsedStep);
