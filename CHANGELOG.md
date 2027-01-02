@@ -5,7 +5,12 @@ All notable changes to this project are documented in this file.
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and this project
 adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
-## [Unreleased]
+## [10.0.0] — 2027-01-02
+
+What a login or a gesture writes of an account is what it changes, and nothing else. Two weaknesses let a stolen password go
+further than it should: the count of the wrong second factors started again each time the password was typed, and a login
+brought back an account blocked, or given another password, while it was being verified. ⚠ Every host updates, whatever its
+settings.
 
 ### Security
 
@@ -46,6 +51,17 @@ adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 - **`MfaService.ConfirmSetupAsync` refuses an account whose second factor is enabled**, `Mfa.NotPending`: it is disabled first,
   as the pages already asked.
 - **The accounts in memory are copies**, as those of a database: changing an `AuthUser` that was read writes nothing.
+
+### Updating from 9.5.0
+
+1. **Nothing changes in the schema**, nor in the code of a host that uses the services and the pages of the package.
+2. **The wrong passwords wait for the second factor too**: a person whose second factor is enabled keeps them until the login
+   is complete, and may be locked out a little sooner than before.
+3. **An enrollment pending at `/login/mfa-setup`** during the update starts again from `/login`.
+4. **A host that replaces a page that enrolls** posts back the key it shows, in the field `Key`; without it, a wrong code
+   shows a new key each time. One with its own enrollment calls `ResumeSetupAsync` after a wrong code, never
+   `MfaRecord.PendingSecret`, which is the key as stored.
+5. **A caller of the code, or a store written outside the package**: the signatures under *Changed*.
 
 ## [9.5.0] — 2027-01-01
 
